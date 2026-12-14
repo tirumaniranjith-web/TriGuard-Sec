@@ -131,6 +131,16 @@ In the Web UI, switch the top mode button to **`Mobile App Scan (.apk / .ipa)`**
 
 ---
 
+## Thick-Client Security Scanning (`.exe` / `.dll` / `.msi` / `.zip`)
+
+In the Web UI, switch the top mode button to **`Thick Client (.exe/.zip)`** and upload a Windows executable, DLL, installer, or zipped desktop app package:
+* **Binary Hardening & Compiler Mitigations:** **winchecksec** + **pefile** + **LIEF** inspect **ASLR**, **High-Entropy VA**, **DEP/NX**, **CFG**, **SafeSEH**, **RFG**, **GS**, **Authenticode** signatures (via `signify` & PowerShell), PDB path leaks, and RWX/high-entropy sections.
+* **DLL & API Import Audit:** Lists imported Windows DLLs, flags legacy unsafe C APIs, and checks missing security mitigations across bundled binaries.
+* **Configuration, YARA & Secrets Audit:** Scans `.config`, `.json`, `.xml`, Electron/binary strings, and **YARA** rules for `debug="true"`, `customErrors mode="Off"`, masked hardcoded secrets/DB strings, and cleartext `http://` vs `https://` backend endpoints, plus generates a hardening summary screenshot (`01_thickclient_hardening.png`).
+* **Generated Thick-Client Reports:** `00_ThickClient_Security_Report.docx`, `01_ThickClient_Hardening_and_DLL_Report.docx`, `02_ThickClient_Secrets_Config_Endpoints_Report.docx`.
+
+---
+
 ## Generated Word (`.docx`) Reports
 
 Every scan creates a timestamped folder under `reports\<timestamp>_<target>\` containing separate Word documents:

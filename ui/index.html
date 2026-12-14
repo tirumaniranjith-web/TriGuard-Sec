@@ -145,8 +145,9 @@
         <h2 style="margin:0;">New Authorized Scan</h2>
       </div>
       <div class="pill-row" style="margin-bottom:10px;">
-        <button id="modeWebBtn" type="button" class="pill active" onclick="setLauncherMode('web')">Web / API Scan</button>
-        <button id="modeMobileBtn" type="button" class="pill" onclick="setLauncherMode('mobile')">Mobile App Scan (.apk / .ipa)</button>
+        <button id="modeWebBtn" type="button" class="pill active" onclick="setLauncherMode('web')">Web / API</button>
+        <button id="modeMobileBtn" type="button" class="pill" onclick="setLauncherMode('mobile')">Mobile (.apk/.ipa)</button>
+        <button id="modeThickBtn" type="button" class="pill" onclick="setLauncherMode('thickclient')">Thick Client (.exe/.zip)</button>
       </div>
 
       <div id="webScanForm">
@@ -230,6 +231,20 @@
         </div>
       </div>
 
+      <div id="thickScanForm" style="display:none;">
+        <label>Upload Desktop Thick-Client (.exe, .dll, .msi, or .zip package)</label>
+        <input id="thickFileInput" type="file" accept=".exe,.dll,.msi,.zip" style="width:100%;padding:8px;background:var(--panel-2);border:1px dashed var(--accent);border-radius:6px;color:var(--text);" />
+        <div class="muted" style="margin-top:8px;">
+          Runs automated defensive binary &amp; config security checks:
+          <ul style="margin:6px 0 0 16px;padding:0;">
+            <li><strong>Winchecksec + pefile + LIEF:</strong> ASLR, DEP/NX, CFG, SafeSEH, High-Entropy VA, .NET/Electron detection</li>
+            <li><strong>Authenticode / signify:</strong> Digital signature, signer &amp; Windows trust verification</li>
+            <li><strong>Entropy, PDB &amp; DLL Audit:</strong> Packed section detection, developer path leaks, DLL hijacking candidates</li>
+            <li><strong>Strings, Configs &amp; YARA:</strong> Masked secrets/DB strings, cleartext HTTP vs HTTPS endpoints, .NET/Electron config checks</li>
+          </ul>
+        </div>
+      </div>
+
       <div class="btn-row">
         <button id="startBtn" class="btn-primary" onclick="triggerScan()">Start Scan</button>
         <button id="stopBtn" class="btn-danger" onclick="stopScan()" disabled>Stop</button>
@@ -288,6 +303,15 @@
       <button class="tab-btn" onclick="switchTab('livelog', this)">Live Scan Status</button>
     </div>
 
+    <div id="thickTabs" class="tabs" style="display:none;">
+      <button class="tab-btn active" onclick="switchTab('tc_overview', this)">Thick-Client Overview &amp; Word (.docx)</button>
+      <button class="tab-btn" onclick="switchTab('tc_hardening', this)">Binary Hardening &amp; Signature</button>
+      <button class="tab-btn" onclick="switchTab('tc_dlls', this)">DLLs, Sections &amp; Entropy</button>
+      <button class="tab-btn" onclick="switchTab('tc_secrets', this)">Secrets, Configs &amp; Backend URLs</button>
+      <button class="tab-btn" onclick="switchTab('tc_shots', this)">Screenshots</button>
+      <button class="tab-btn" onclick="switchTab('livelog', this)">Live Scan Status</button>
+    </div>
+
     <div id="tabContent"></div>
   </div>
 </div>
@@ -305,12 +329,15 @@ function setLauncherMode(mode) {
   launcherMode = mode;
   document.getElementById("modeWebBtn").classList.toggle("active", mode === "web");
   document.getElementById("modeMobileBtn").classList.toggle("active", mode === "mobile");
+  document.getElementById("modeThickBtn").classList.toggle("active", mode === "thickclient");
   document.getElementById("webScanForm").style.display = mode === "web" ? "block" : "none";
   document.getElementById("mobileScanForm").style.display = mode === "mobile" ? "block" : "none";
+  document.getElementById("thickScanForm").style.display = mode === "thickclient" ? "block" : "none";
 }
 
 function triggerScan() {
   if (launcherMode === "mobile") startMobileScan();
+  else if (launcherMode === "thickclient") startThickClientScan();
   else startScan();
 }
 
@@ -447,6 +474,30 @@ async function startScan() {
   pollStatus();
 }
 
+async function startThickClientScan() {
+  const fileEl = document.getElementById("thickFileInput");
+  if (!fileEl.files || !fileEl.files.length) {
+    alert("Select an .exe, .dll, .msi, or .zip file first.");
+    return;
+  }
+  const fd = new FormData();
+  fd.append("file", fileEl.files[0]);
+
+  const res = await fetch("/api/thickclient/scan", { method: "POST", body: fd });
+  if (!res.ok) {
+    const err = await res.json();
+    alert(err.detail || "Failed to start thick-client scan");
+    return;
+  }
+  const out = await res.json();
+  wasRunning = true;
+  currentScanId = out.scan_id;
+  currentTab = "tc_overview";
+  await loadScans();
+  await selectScan(out.scan_id, true);
+  pollStatus();
+}
+
 async function startMobileScan() {
   const fileEl = document.getElementById("mobileFileInput");
   if (!fileEl.files || !fileEl.files.length) {
@@ -469,6 +520,30 @@ async function startMobileScan() {
   wasRunning = true;
   currentScanId = out.scan_id;
   currentTab = "mob_overview";
+  await loadScans();
+  await selectScan(out.scan_id, true);
+  pollStatus();
+}
+
+async function startThickClientScan() {
+  const fileEl = document.getElementById("thickFileInput");
+  if (!fileEl.files || !fileEl.files.length) {
+    alert("Select an .exe, .dll, .msi, or .zip file first.");
+    return;
+  }
+  const fd = new FormData();
+  fd.append("file", fileEl.files[0]);
+
+  const res = await fetch("/api/thickclient/scan", { method: "POST", body: fd });
+  if (!res.ok) {
+    const err = await res.json();
+    alert(err.detail || "Failed to start thick-client scan");
+    return;
+  }
+  const out = await res.json();
+  wasRunning = true;
+  currentScanId = out.scan_id;
+  currentTab = "tc_overview";
   await loadScans();
   await selectScan(out.scan_id, true);
   pollStatus();
@@ -542,23 +617,33 @@ async function selectScan(scanId, preserveTab = false) {
   const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}`);
   if (!res.ok) return;
   currentData = await res.json();
-  const isMobile = currentData.scan_type === "mobile" || Boolean(currentData.mobile);
-  document.getElementById("webTabs").style.display = isMobile ? "none" : "flex";
+  const isThick = currentData.scan_type === "thickclient" || Boolean(currentData.thickclient);
+  const isMobile = !isThick && (currentData.scan_type === "mobile" || Boolean(currentData.mobile));
+  document.getElementById("webTabs").style.display = (!isMobile && !isThick) ? "flex" : "none";
   document.getElementById("mobileTabs").style.display = isMobile ? "flex" : "none";
-  if (isMobile && !currentTab.startsWith("mob_") && currentTab !== "livelog") {
+  document.getElementById("thickTabs").style.display = isThick ? "flex" : "none";
+
+  if (isThick && !currentTab.startsWith("tc_") && currentTab !== "livelog") {
+    currentTab = "tc_overview";
+    document.querySelectorAll("#thickTabs .tab-btn").forEach((b, i) => b.classList.toggle("active", i === 0));
+  } else if (isMobile && !currentTab.startsWith("mob_") && currentTab !== "livelog") {
     currentTab = "mob_overview";
     document.querySelectorAll("#mobileTabs .tab-btn").forEach((b, i) => b.classList.toggle("active", i === 0));
-  } else if (!isMobile && currentTab.startsWith("mob_")) {
+  } else if (!isMobile && !isThick && (currentTab.startsWith("mob_") || currentTab.startsWith("tc_"))) {
     currentTab = "overview";
     document.querySelectorAll("#webTabs .tab-btn").forEach((b, i) => b.classList.toggle("active", i === 0));
   }
 
-  document.getElementById("activeTitle").textContent = isMobile
-    ? `Mobile App: ${currentData.mobile?.app_info?.app_name || currentData.target_host}`
-    : `Target: ${currentData.target_host}`;
-  document.getElementById("activeSubtitle").textContent = isMobile
-    ? `Folder: ${scanId}  •  Platform: ${currentData.mobile?.app_info?.platform || 'Mobile'}  •  Package: ${currentData.target_host}`
-    : `Folder: ${scanId}  •  Web URL: ${currentData.meta?.base_url || 'N/A'}  •  Auth: ${currentData.meta?.auth_status || 'Blackbox'}`;
+  document.getElementById("activeTitle").textContent = isThick
+    ? `Thick Client: ${currentData.thickclient?.binary_info?.file_name || currentData.target_host}`
+    : (isMobile
+      ? `Mobile App: ${currentData.mobile?.app_info?.app_name || currentData.target_host}`
+      : `Target: ${currentData.target_host}`);
+  document.getElementById("activeSubtitle").textContent = isThick
+    ? `Folder: ${scanId}  •  Type: ${currentData.thickclient?.binary_info?.binary_type || 'PE'}  •  Arch: ${currentData.thickclient?.binary_info?.architecture || '-'}`
+    : (isMobile
+      ? `Folder: ${scanId}  •  Platform: ${currentData.mobile?.app_info?.platform || 'Mobile'}  •  Package: ${currentData.target_host}`
+      : `Folder: ${scanId}  •  Web URL: ${currentData.meta?.base_url || 'N/A'}  •  Auth: ${currentData.meta?.auth_status || 'Blackbox'}`);
   document.getElementById("rebuildBtn").style.display = "inline-block";
   document.querySelectorAll(".scan-item").forEach(el => {
     el.classList.toggle("active", el.textContent.includes(scanId));
@@ -593,7 +678,96 @@ function renderTab() {
   const d = currentData;
   const wa = d.web_audit || {};
 
-  if (currentTab === "mob_overview") {
+  if (currentTab === "tc_overview") {
+    const tc = d.thickclient || {};
+    const b = tc.binary_info || {};
+    const sig = tc.signature || {};
+    const dlCards = (d.docx_files || []).map(f => `
+      <div class="dl-card">
+        <div>
+          <div style="font-size:13px;font-weight:600;">${esc(f)}</div>
+          <div class="muted">Microsoft Word Report</div>
+        </div>
+        <a href="/api/scans/${encodeURIComponent(currentScanId)}/download/${encodeURIComponent(f)}">Download</a>
+      </div>
+    `).join("") || `<div class="muted">Scanning... Word reports will appear automatically once finished.</div>`;
+    const weakMits = (tc.mitigations || []).filter(m => m.severity !== "PASS" && m.severity !== "INFO").length;
+    container.innerHTML = `
+      <div class="kpis">
+        <div class="kpi"><div class="num">${tc.security_score ?? '-'} / 100</div><div class="lbl">Hardening Score</div></div>
+        <div class="kpi"><div class="num">${weakMits}</div><div class="lbl">Missing PE Mitigations</div></div>
+        <div class="kpi"><div class="num">${sig.valid ? 'VALID' : (sig.signed ? 'WARN' : 'NONE')}</div><div class="lbl">Authenticode Signature</div></div>
+        <div class="kpi"><div class="num">${(tc.secrets || []).length}</div><div class="lbl">Secrets / DB Strings</div></div>
+        <div class="kpi"><div class="num">${(tc.cleartext_urls || []).length} / ${(tc.urls || []).length}</div><div class="lbl">HTTP / Total URLs</div></div>
+        <div class="kpi"><div class="num">${(tc.yara_hits || []).length}</div><div class="lbl">YARA Artifact Hits</div></div>
+      </div>
+      <h3>Binary Metadata</h3>
+      <table><tbody>
+        <tr><th>File Name</th><td>${esc(b.file_name || '-')}</td><th>Type / Arch</th><td>${esc(b.binary_type || '-')} / ${esc(b.architecture || '-')}</td></tr>
+        <tr><th>Compile Timestamp</th><td>${esc(b.compile_timestamp || '-')}</td><th>Signature Status</th><td>${esc(sig.status || '-')}</td></tr>
+        <tr><th>Signer</th><td>${esc(sig.signer || '-')}</td><th>SHA-256</th><td><code>${esc(b.sha256 || '-')}</code></td></tr>
+      </tbody></table>
+      <h3 style="margin-top:16px;">Separate Word (.docx) Reports</h3>
+      <div class="dl-grid">${dlCards}</div>
+    `;
+  } else if (currentTab === "tc_hardening") {
+    const tc = d.thickclient || {};
+    const mRows = (tc.mitigations || []).map(m =>
+      `<tr><td><strong>${esc(m.control)}</strong></td><td>${m.severity==='PASS'?`<span class="badge b-ok">${esc(m.status)}</span>`:(m.severity==='INFO'?`<span class="badge b-low">${esc(m.status)}</span>`:`<span class="badge b-high">${esc(m.status)}</span>`)}</td><td>${sevBadge(m.severity)}</td><td>${esc(m.detail)}</td></tr>`
+    ).join("") || `<tr><td colspan="4" class="muted">No PE mitigations checked.</td></tr>`;
+    const fRows = (tc.findings || []).concat(tc.config_findings || []).map(f =>
+      `<tr><td>${sevBadge(f.severity)}</td><td><strong>${esc(f.title)}</strong></td><td>${esc(f.detail)}</td></tr>`
+    ).concat((tc.yara_hits || []).map(y =>
+      `<tr><td>${sevBadge(y.severity)}</td><td><strong>YARA: ${esc(y.rule)}</strong></td><td>${esc(y.description)} (${esc(y.file)})</td></tr>`
+    )).join("") || `<tr><td colspan="3" class="muted">No hardening or config issues flagged.</td></tr>`;
+    container.innerHTML = `
+      <h3>PE Compiler &amp; Security Mitigations (ASLR / DEP / CFG / SEH)</h3>
+      <table><thead><tr><th>Mitigation</th><th>Status</th><th>Severity</th><th>Description</th></tr></thead><tbody>${mRows}</tbody></table>
+      <h3 style="margin-top:18px;">Hardening, Config &amp; YARA Findings</h3>
+      <table><thead><tr><th>Severity</th><th>Finding</th><th>Detail</th></tr></thead><tbody>${fRows}</tbody></table>
+    `;
+  } else if (currentTab === "tc_dlls") {
+    const tc = d.thickclient || {};
+    const sRows = (tc.sections || []).map(s =>
+      `<tr><td><strong>${esc(s.name)}</strong></td><td>${s.virtual_size}</td><td>${s.raw_size}</td><td>${s.entropy>=7.3?`<span class="badge b-med">${s.entropy}</span>`:s.entropy}</td><td>${s.rwx?`<span class="badge b-high">RWX</span>`:'No'}</td></tr>`
+    ).join("") || `<tr><td colspan="5" class="muted">No PE sections recorded.</td></tr>`;
+    const dRows = (tc.imported_dlls || []).map(dl =>
+      `<tr><td><code>${esc(dl.dll)}</code></td><td>${dl.category.includes('Third-Party')?`<span class="badge b-med">${esc(dl.category)}</span>`:esc(dl.category)}</td></tr>`
+    ).join("") || `<tr><td colspan="2" class="muted">No DLL imports recorded.</td></tr>`;
+    const apiList = (tc.unsafe_apis || []).map(a => `<span class="badge b-low" style="margin:2px;">${esc(a)}</span>`).join("") || `<span class="muted">None flagged.</span>`;
+    container.innerHTML = `
+      <h3>PE Sections &amp; Entropy</h3>
+      <table><thead><tr><th>Section</th><th>Virtual Size</th><th>Raw Size</th><th>Shannon Entropy</th><th>RWX</th></tr></thead><tbody>${sRows}</tbody></table>
+      <h3 style="margin-top:18px;">Legacy Unsafe C Runtime / Loader APIs</h3>
+      <div style="margin-bottom:14px;">${apiList}</div>
+      <h3>Imported DLLs (${(tc.imported_dlls || []).length})</h3>
+      <table><thead><tr><th>DLL</th><th>Category</th></tr></thead><tbody>${dRows}</tbody></table>
+    `;
+  } else if (currentTab === "tc_secrets") {
+    const tc = d.thickclient || {};
+    const sRows = (tc.secrets || []).map(s =>
+      `<tr><td><span class="badge b-high">${esc(s.type)}</span></td><td>${esc(s.location)}</td><td><code>${esc(s.masked_value)}</code></td><td><code>${esc(s.context)}</code></td></tr>`
+    ).join("") || `<tr><td colspan="4" class="muted">No hardcoded secrets or DB strings detected.</td></tr>`;
+    const uRows = (tc.urls || []).map((u, idx) =>
+      `<tr><td>${idx+1}</td><td>${u.toLowerCase().startsWith('http://')?`<span class="badge b-med">CLEARTEXT HTTP</span>`:`<span class="badge b-ok">HTTPS</span>`}</td><td><code>${esc(u)}</code></td></tr>`
+    ).join("") || `<tr><td colspan="3" class="muted">No backend URLs extracted.</td></tr>`;
+    container.innerHTML = `
+      <h3>Hardcoded Secrets, Passwords &amp; DB Strings (Masked)</h3>
+      <table><thead><tr><th>Type</th><th>File / Binary</th><th>Masked Value</th><th>Context</th></tr></thead><tbody>${sRows}</tbody></table>
+      <h3 style="margin-top:18px;">Extracted Backend URLs &amp; Endpoints (${(tc.urls || []).length})</h3>
+      <table><thead><tr><th>#</th><th>Protocol</th><th>URL</th></tr></thead><tbody>${uRows}</tbody></table>
+    `;
+  } else if (currentTab === "tc_shots") {
+    const shots = (d.thickclient?.screenshots) || [];
+    if (!shots.length) {
+      container.innerHTML = `<div class="muted">No thick-client screenshots generated.</div>`;
+      return;
+    }
+    container.innerHTML = `<div class="shot-grid">${shots.map(s => {
+      const fname = s.file.split("/").pop();
+      return `<div class="shot-card"><div><strong>${esc(s.title)}</strong></div><img src="/api/scans/${encodeURIComponent(currentScanId)}/screenshots/${encodeURIComponent(fname)}" alt="${esc(s.title)}" /></div>`;
+    }).join("")}</div>`;
+  } else if (currentTab === "mob_overview") {
     const m = d.mobile || {};
     const info = m.app_info || {};
     const reportFiles = (d.docx_files || []).map(f => ({ name: f, label: "Microsoft Word Report" }))

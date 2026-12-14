@@ -253,7 +253,61 @@ async def start_mobile_scan(
         return {"scan_id": scan_id, "status": "started"}
 
 
-@app.post("/api/scans/stop")
+@app.post("/api/thickclient/scan")
+async def start_thickclient_scan(
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    filename = Path(file.filename or "app.exe").name
+    ext = Path(filename).suffix.lower()
+    if ext not in {".exe", ".dll", ".msi", ".zip"}:
+        raise HTTPException(status_code=400, detail="Only .exe, .dll, .msi, or .zip files are supported.")
+
+    with _scan_lock:
+        if _active_scan["running"]:
+            raise HTTPException(status_code=409, detail="A scan is already running. Stop it first or wait.")
+
+        safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(filename).stem) or "thickclient"
+        scan_id = f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{safe_name}"
+        out_dir = REPORTS_DIR / scan_id
+        upload_dir = out_dir / "uploaded"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        dest_file = upload_dir / re.sub(r"[^a-zA-Z0-9._-]", "_", filename)
+
+        with dest_file.open("wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+
+        cmd = [
+            sys.executable,
+            str(BASE_DIR / "modules" / "thickclient_scanner.py"),
+            "--file", str(dest_file),
+            "--report-dir", str(out_dir),
+        ]
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(BASE_DIR),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        _active_scan.update({
+            "running": True,
+            "scan_id": scan_id,
+            "target": filename,
+            "pid": proc.pid,
+            "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "exit_code": None,
+            "log_lines": [f"Started Thick-Client Security Scan ({ext}) for {filename}"],
+            "proc": proc,
+        })
+        t = threading.Thread(target=_reader_thread, args=(proc, scan_id), daemon=True)
+        t.start()
+        return {"scan_id": scan_id, "status": "started"}
 def stop_scan() -> dict[str, Any]:
     with _scan_lock:
         proc = _active_scan.get("proc")
@@ -282,9 +336,13 @@ def list_scans() -> list[dict[str, Any]]:
             except Exception:
                 pass
         docx_files = sorted(f.name for f in entry.glob("*.docx"))
+        stype = meta.get("scan_type") or (
+            "thickclient" if (entry / "thickclient-report.json").exists()
+            else ("mobile" if (entry / "mobile-report.json").exists() else "web")
+        )
         scans.append({
             "scan_id": entry.name,
-            "scan_type": meta.get("scan_type") or ("mobile" if (entry / "mobile-report.json").exists() else "web"),
+            "scan_type": stype,
             "target_host": meta.get("target_host") or (entry.name.split("_", 1)[1] if "_" in entry.name else entry.name),
             "target_input": meta.get("target_input") or meta.get("base_url") or meta.get("target_host") or "",
             "base_url": meta.get("base_url") or "",
@@ -325,7 +383,9 @@ def get_scan_details(scan_id: str) -> dict[str, Any]:
 @app.post("/api/scans/{scan_id}/rebuild-docx")
 def rebuild_docx(scan_id: str) -> dict[str, Any]:
     scan_dir = _safe_scan_dir(scan_id)
-    if (scan_dir / "mobile-report.json").exists():
+    if (scan_dir / "thickclient-report.json").exists():
+        files = report_builder.generate_thickclient_docx(scan_dir)
+    elif (scan_dir / "mobile-report.json").exists():
         files = report_builder.generate_mobile_docx(scan_dir)
     else:
         files = report_builder.generate_all_docx(scan_dir)

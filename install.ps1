@@ -111,14 +111,20 @@ if (-not (Test-Path (Join-Path $jadxDir "bin\jadx.bat"))) {
 }
 Add-UserPath (Join-Path $jadxDir "bin")
 
-# 4. Install Python (if needed) & Web + Mobile Security Packages
+# 3c. Install Trail of Bits winchecksec (PE security mitigations)
+$wcDir = Join-Path $toolsDir "winchecksec"
+if (-not (Test-Path (Join-Path $wcDir "build\Release\winchecksec.exe"))) {
+    Install-GitHubZip "trailofbits/winchecksec" "^windows\.x64\.Release\.zip$" $wcDir
+}
+
+# 4. Install Python (if needed) & Web + Mobile + Thick-Client Security Packages
 if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
     Write-Host "Installing Python 3 via winget..." -ForegroundColor Yellow
     winget install --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
 }
 if (Get-Command pip -ErrorAction SilentlyContinue) {
-    Write-Host "Installing/updating Web & Mobile security packages..." -ForegroundColor Yellow
-    pip install --upgrade offat wapiti3 python-docx fastapi uvicorn python-multipart mobsfscan apkleaks androguard ostorlab
+    Write-Host "Installing/updating Web, Mobile & Thick-Client security packages..." -ForegroundColor Yellow
+    pip install --upgrade offat wapiti3 python-docx fastapi uvicorn python-multipart mobsfscan apkleaks androguard ostorlab pefile lief signify yara-python
     $pyScripts = & python -c "import sysconfig; print(sysconfig.get_path('scripts', 'nt_user'))" 2>$null
     if ($pyScripts) { Add-UserPath $pyScripts.Trim() }
 } else {

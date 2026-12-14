@@ -481,6 +481,22 @@ def collect_scan_data(report_dir: Path, target_host: str = "") -> dict[str, Any]
         if not target_host and "_" in report_dir.name:
             target_host = report_dir.name.split("_", 1)[1]
 
+    if meta.get("scan_type") == "thickclient" or (report_dir / "thickclient-report.json").exists():
+        tc_path = report_dir / "thickclient-report.json"
+        tc_data = {}
+        if tc_path.exists():
+            try:
+                tc_data = json.loads(tc_path.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                tc_data = {}
+        return {
+            "meta": meta,
+            "scan_type": "thickclient",
+            "target_host": target_host or meta.get("target_host", "thickclient"),
+            "report_dir": str(report_dir),
+            "thickclient": tc_data,
+        }
+
     if meta.get("scan_type") == "mobile" or (report_dir / "mobile-report.json").exists():
         mob_path = report_dir / "mobile-report.json"
         mob_data = {}
@@ -1098,12 +1114,125 @@ def generate_mobile_docx(report_dir: Path) -> list[str]:
     return generated
 
 
+def generate_thickclient_docx(report_dir: Path) -> list[str]:
+    """Generate Word (.docx) reports for Windows Thick-Client (.exe/.dll/.msi/.zip) scans."""
+    tc_path = report_dir / "thickclient-report.json"
+    if not tc_path.exists():
+        return []
+
+    tc = json.loads(tc_path.read_text(encoding="utf-8", errors="replace"))
+    binfo = tc.get("binary_info") or {}
+    sig = tc.get("signature") or {}
+    fname = binfo.get("file_name") or "ThickClient"
+    score = tc.get("security_score", 0)
+    generated: list[str] = []
+
+    # 1. Executive Thick-Client Security Report (+ Embedded Screenshot)
+    doc0 = _new_doc(
+        f"Thick-Client Binary Security Report — {fname}",
+        f"Type: {binfo.get('binary_type','-')}  |  Arch: {binfo.get('architecture','-')}  |  Hardening Score: {score}/100",
+    )
+    doc0.add_heading("1. Binary Metadata & Authenticode Signature", level=1)
+    _add_styled_table(
+        doc0,
+        ["Property", "Value"],
+        [
+            ["File Name", str(fname)],
+            ["Binary Type", str(binfo.get("binary_type", "-"))],
+            ["Architecture", str(binfo.get("architecture", "-"))],
+            ["Compile Timestamp", str(binfo.get("compile_timestamp", "-"))],
+            ["Hardening Score", f"{score} / 100"],
+            ["Authenticode Signature", str(sig.get("status", "-"))],
+            ["Signer", str(sig.get("signer", "-"))],
+            ["MD5", str(binfo.get("md5", "-"))],
+            ["SHA-256", str(binfo.get("sha256", "-"))],
+        ],
+        [2.2, 4.8],
+    )
+
+    doc0.add_heading("2. PE Security Mitigations (ASLR / DEP / CFG / SEH)", level=1)
+    _add_styled_table(
+        doc0,
+        ["Mitigation Control", "Status", "Severity", "Description"],
+        [[m["control"], m["status"], m["severity"], m["detail"]] for m in tc.get("mitigations", [])],
+        [1.8, 1.1, 0.9, 3.2],
+    )
+
+    doc0.add_heading("3. Hardening, Config & YARA Findings", level=1)
+    all_findings = []
+    for f in tc.get("findings", []) + tc.get("config_findings", []):
+        all_findings.append([f["severity"], f["title"], f["detail"]])
+    for y in tc.get("yara_hits", []):
+        all_findings.append([y["severity"], f"YARA: {y['rule']}", f"{y['description']} ({y['file']})"])
+    _add_styled_table(doc0, ["Severity", "Finding", "Detail"], all_findings, [0.9, 2.5, 3.6])
+
+    _embed_screenshots(doc0, report_dir, tc.get("screenshots", []))
+    out0 = report_dir / "00_ThickClient_Security_Report.docx"
+    doc0.save(out0)
+    generated.append(out0.name)
+
+    # 2. Detailed Hardening, Sections, Entropy & DLL Report
+    doc1 = _new_doc(
+        f"Thick-Client Hardening, Entropy & DLL Imports — {fname}",
+        f"Sections: {len(tc.get('sections', []))}  |  Imported DLLs: {len(tc.get('imported_dlls', []))}  |  Legacy Unsafe APIs: {len(tc.get('unsafe_apis', []))}",
+    )
+    doc1.add_heading("1. PE Sections & Entropy (Packer Check)", level=1)
+    _add_styled_table(
+        doc1,
+        ["Section", "Virtual Size", "Raw Size", "Shannon Entropy", "RWX Flag"],
+        [[s["name"], str(s["virtual_size"]), str(s["raw_size"]), str(s["entropy"]), "YES (RISK)" if s["rwx"] else "No"] for s in tc.get("sections", [])],
+        [1.4, 1.3, 1.3, 1.5, 1.5],
+    )
+    doc1.add_heading("2. Imported DLLs (DLL Hijacking / Dependency Review)", level=1)
+    _add_styled_table(
+        doc1,
+        ["DLL Name", "Classification"],
+        [[d["dll"], d["category"]] for d in tc.get("imported_dlls", [])],
+        [2.5, 4.5],
+    )
+    if tc.get("unsafe_apis"):
+        doc1.add_heading("3. Legacy Unsafe C Runtime / Loader APIs", level=1)
+        _add_styled_table(doc1, ["API Name"], [[a] for a in tc["unsafe_apis"]], [7.0])
+    out1 = report_dir / "01_ThickClient_Hardening_and_DLL_Report.docx"
+    doc1.save(out1)
+    generated.append(out1.name)
+
+    # 3. Secrets, Connection Strings & Backend URLs Report
+    doc2 = _new_doc(
+        f"Thick-Client Secrets, Configs & Backend URLs — {fname}",
+        f"Secrets/DB Strings: {len(tc.get('secrets', []))}  |  Extracted URLs: {len(tc.get('urls', []))}  |  Cleartext HTTP: {len(tc.get('cleartext_urls', []))}",
+    )
+    doc2.add_heading("1. Hardcoded Secrets, Passwords & Connection Strings (Masked)", level=1)
+    _add_styled_table(
+        doc2,
+        ["Type", "File / Binary", "Masked Value", "Context"],
+        [[s["type"], s["location"], s["masked_value"], s["context"]] for s in tc.get("secrets", [])],
+        [1.5, 1.6, 1.4, 2.5],
+    )
+    doc2.add_heading("2. Extracted Backend URLs & API Endpoints", level=1)
+    _add_styled_table(
+        doc2,
+        ["#", "Protocol Risk", "URL / Endpoint"],
+        [[str(i), "CLEARTEXT HTTP" if u.lower().startswith("http://") else "HTTPS", u] for i, u in enumerate(tc.get("urls", []), start=1)],
+        [0.6, 1.4, 5.0],
+    )
+    out2 = report_dir / "02_ThickClient_Secrets_Config_Endpoints_Report.docx"
+    doc2.save(out2)
+    generated.append(out2.name)
+
+    parsed_payload = collect_scan_data(report_dir, fname)
+    (report_dir / "parsed-summary.json").write_text(json.dumps(parsed_payload, indent=2), encoding="utf-8")
+    return generated
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: python report_builder.py <report_dir> [target_host]")
         sys.exit(1)
     rdir = Path(sys.argv[1])
-    if (rdir / "mobile-report.json").exists():
+    if (rdir / "thickclient-report.json").exists():
+        files = generate_thickclient_docx(rdir)
+    elif (rdir / "mobile-report.json").exists():
         files = generate_mobile_docx(rdir)
     else:
         thost = sys.argv[2] if len(sys.argv) > 2 else ""
