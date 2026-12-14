@@ -1,7 +1,8 @@
 # TriGuard-Sec
 
-Unified **Web UI + PowerShell/Python CLI** security scanning suite for **authorized** targets across three platforms:
-- **Web & API** (Blackbox & Greybox authenticated, WordPress, domains & IPs)
+Unified **Web UI + PowerShell/Python CLI** security scanning suite for **authorized** targets across four platforms:
+- **Web App** (Blackbox & Greybox authenticated, Nmap SSL/Ciphers, WordPress, ZAP Deep, Burp Pro/XML, Domains & IPs)
+- **API / Postman** (Postman Collection v2.0/v2.1 & OpenAPI runner, live JSON Request/Response Inspector, OWASP API Top 10 checks, JWT/CORS/BOLA diff, OFFAT & Nuclei API)
 - **Mobile Apps** (`.apk` / `.aab` / `.ipa` with MobSFScan, APKLeaks, JADX, Androguard & optional MobSF Server / Ostorlab)
 - **Thick-Client Desktop Apps** (`.exe` / `.dll` / `.msi` / `.zip` with Winchecksec, pefile, LIEF, Authenticode & YARA)
 
@@ -11,25 +12,31 @@ All modes include **automated visual evidence screenshots** and **separate Micro
 
 ## Screenshots (Web UI Dashboard)
 
-### 1. Web & API Launcher, Overview KPIs & Separate Word (`.docx`) Downloads
+### 1. Web App Launcher, Overview KPIs & Separate Word (`.docx`) Downloads
 ![Web UI Overview and Word Downloads](docs/screenshots/ui-overview.png)
 
-### 2. Mobile Application Scanner (`.apk` / `.aab` / `.ipa` — MobSFScan, APKLeaks, JADX & Ostorlab)
+### 2. Postman-Style API Workspace, Live Request Runner & JSON Inspector
+![Postman Request Runner and Live JSON Inspector](docs/screenshots/ui-api-postman.png)
+
+### 3. OWASP API Top 10 Vulnerabilities, Evidence & Remediation View
+![OWASP API Top 10 Vulnerabilities](docs/screenshots/ui-api-vulns.png)
+
+### 4. Mobile Application Scanner (`.apk` / `.aab` / `.ipa` — MobSFScan, APKLeaks, JADX & Ostorlab)
 ![Mobile Application Scanner UI](docs/screenshots/ui-mobile-mode.png)
 
-### 3. Thick-Client Security Scanner (`.exe` / `.dll` / `.msi` / `.zip` — Winchecksec, pefile, LIEF & YARA)
+### 5. Thick-Client Security Scanner (`.exe` / `.dll` / `.msi` / `.zip` — Winchecksec, pefile, LIEF & YARA)
 ![Thick Client Security Scanner UI](docs/screenshots/ui-thickclient-mode.png)
 
-### 4. Built-in UI Help & Step-by-Step Guide (Web, Mobile, Thick Client & CLI)
+### 6. Built-in UI Help & Step-by-Step Guide (Web, API/Postman, Mobile, Thick Client & CLI)
 ![Built-in UI Help and Step-by-Step Guide](docs/screenshots/ui-help-guide.png)
 
-### 5. Greybox Authenticated Scan (Form Login / Cookie / Header) & Live Scan Status
+### 7. Greybox Authenticated Scan (Form Login / Cookie / Header) & Live Scan Status
 ![Greybox Auth and Live Scan Status](docs/screenshots/ui-greybox-live.png)
 
-### 6. Per-Tool Analysis: SSL/TLS Certificates & Cipher Suites
+### 8. Per-Tool Analysis: SSL/TLS Certificates & Cipher Suites
 ![SSL/TLS and Ciphers Tab](docs/screenshots/ui-ssl-ciphers.png)
 
-### 7. Automated Visual Evidence (Screenshots Tab & Embedded in `.docx`)
+### 9. Automated Visual Evidence (Screenshots Tab & Embedded in `.docx`)
 ![Screenshots Tab](docs/screenshots/ui-screenshots-tab.png)
 
 ---
@@ -47,6 +54,7 @@ All modes include **automated visual evidence screenshots** and **separate Micro
 | **Wapiti3** | Automated web vulnerability scanner (XSS, SQLi, Command Injection, LFI, SSRF, XXE, CRLF, CSP, cookie flags, HTTP headers) |
 | **Burp Suite Integration** | Optional `-BurpProxy` traffic forwarding to populate Burp's Site Map + `-BurpReportFile` XML importer into the UI & Word reports |
 | **OWASP OFFAT & Nikto** | OpenAPI security fuzzing (when an OpenAPI spec is given) + optional Nikto scan (when installed) |
+| **API / Postman Scanner (`modules/api_postman_scanner.py`)** | Dedicated Postman-style API tester & OWASP API Top 10 scanner: Postman Collections (`.json`), OpenAPI/Swagger, Auth vs No-Auth BOLA diff, JWT structure audit, CORS reflection, rate-limit, excessive JSON exposure (masked), OFFAT & Nuclei API |
 | **Mobile Scanner (`modules/mobile_scanner.py`)** | Zero-Docker `.apk`/`.aab`/`.ipa` static audit: Androguard / `Info.plist`, **JADX** decompiler, **MobSFScan (SAST)**, **APKLeaks**, plus optional **Official MobSF Server** (`MobSF_Official_Report.pdf`) & **Ostorlab** |
 | **Thick-Client Scanner (`modules/thickclient_scanner.py`)** | Defensive `.exe`/`.dll`/`.msi`/`.zip` audit: **Winchecksec** + **pefile** + **LIEF** (ASLR/DEP/CFG/SafeSEH), **Authenticode** (`signify`), entropy/PDB/DLL imports, **YARA**, `.config` checks & masked secrets/URLs |
 | **`Launch_Security_UI.bat` / `ui/`** | Double-click local FastAPI Web Dashboard (`http://127.0.0.1:8787`) with built-in **`? Help & Steps`** guide |
@@ -133,7 +141,27 @@ python .\modules\mobile_scanner.py --file "C:\path\to\app.apk" --report-dir ".\r
 
 # 9. Scan a Windows Thick-Client (.exe, .dll, .msi, or .zip) via CLI
 python .\modules\thickclient_scanner.py --file "C:\path\to\App.exe" --report-dir ".\reports\thick_app"
+
+# 10. Scan a REST API using Postman Collection / OpenAPI via CLI
+python .\modules\api_postman_scanner.py --base-url "https://api.example.com" --collection ".\collection.json" --auth-mode bearer --auth-value "YOUR_TOKEN" --report-dir ".\reports\api_scan"
 ```
+
+---
+
+## Dedicated API & Postman Security Testing (`API / Postman`)
+
+Switch the top-left mode pill to **`API / Postman`** when scanning REST/GraphQL APIs so they are tested as APIs (instead of generic HTML web pages):
+1. **Inputs Supported:**
+   * **Base API URL** (automatically probes `/openapi.json`, `/swagger.json`, `/v3/api-docs`, `/graphql`)
+   * **Postman Collection (`.json` v2.0/v2.1)** upload (expands `{{variables}}` & folder items)
+   * **OpenAPI / Swagger (`.yaml`/`.json`)** upload (feeds both the request runner and **OFFAT** fuzzer)
+   * **Interactive Postman Request Builder:** Add custom `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS` endpoints and JSON bodies, or click **`Send`** on any row to preview live JSON + findings immediately.
+2. **Postman Authorization:** Supports **No Auth**, **Bearer JWT/Token**, **API Key**, **Session Cookie**, and **Basic Auth** + Custom Headers.
+3. **OWASP API Top 10 Security Checks:**
+   * **API1 / API2 (Auth & BOLA Diff):** Compares Authenticated vs Unauthenticated responses on protected routes.
+   * **API2 / API3 (JWT & Sensitive JSON Leaks):** Decodes supplied JWTs offline (`alg=none`, missing `exp`, sensitive claims) and recursively scans JSON responses for masked keys like `passwordHash`, `secret`, `token`, `ssn`, or stack traces.
+   * **API4 / API8 / API9:** Audits rate-limit headers (`X-RateLimit-Limit`), dynamic CORS Origin reflection with credentials, HSTS/transport security, plus **OFFAT** and **Nuclei API** templates.
+4. **Generated API Word Reports:** `00_API_Security_Executive_Report.docx`, `01_Postman_Requests_and_Responses_Report.docx`, `02_API_Vulnerabilities_and_OFFAT_Report.docx`.
 
 ---
 
@@ -178,6 +206,11 @@ Every scan creates a timestamped folder under `reports\<timestamp>_<target>\` co
 * `08_OFFAT_API_Report.docx` — OpenAPI test results *(when `-OpenApiFile` is provided)*
 * `09_Wapiti_Report.docx` — Wapiti findings *(when Wapiti runs and finds issues)*
 * `10_Burp_Suite_Report.docx` — imported Burp Suite issues *(when `-BurpReportFile` is provided)*
+
+**API / Postman Scan Reports:**
+* `00_API_Security_Executive_Report.docx` — overall API security score, JWT audit, exposed OpenAPI/GraphQL specs & embedded `01_api_postman_summary.png`
+* `01_Postman_Requests_and_Responses_Report.docx` — endpoint matrix (Auth vs No-Auth status, latency ms, CORS, security assertions & JSON previews)
+* `02_API_Vulnerabilities_and_OFFAT_Report.docx` — OWASP API Top 10 findings + OFFAT fuzzer & Nuclei API results
 
 **Mobile App Scan Reports (`.apk` / `.aab` / `.ipa`):**
 * `00_Mobile_MobSF_Report.docx` — app metadata, manifest/Info.plist checks, permissions, certificates, and summary

@@ -17,6 +17,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from urllib.parse import urlparse
+
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
@@ -28,6 +30,7 @@ UI_DIR = Path(__file__).resolve().parent
 
 sys.path.insert(0, str(BASE_DIR))
 import report_builder  # noqa: E402
+from modules import api_postman_scanner  # noqa: E402
 
 app = FastAPI(title="TriGuard-Sec Dashboard")
 
@@ -253,6 +256,146 @@ async def start_mobile_scan(
         return {"scan_id": scan_id, "status": "started"}
 
 
+class SingleApiRequest(BaseModel):
+    method: str = "GET"
+    url: str
+    auth_mode: str = "none"
+    auth_value: str = ""
+    basic_user: str = ""
+    basic_pass: str = ""
+    headers_json: str = "{}"
+    body: str = ""
+
+
+@app.post("/api/api-scan/send-once")
+def send_single_postman_request(req: SingleApiRequest) -> dict[str, Any]:
+    target_u = req.url.strip()
+    if not target_u:
+        raise HTTPException(status_code=400, detail="Enter a full URL (e.g., https://api.example.com/v1/health).")
+    if not target_u.startswith(("http://", "https://")):
+        target_u = "https://" + target_u
+    try:
+        custom_hdrs = json.loads(req.headers_json) if req.headers_json.strip() else {}
+        if not isinstance(custom_hdrs, dict):
+            custom_hdrs = {}
+    except Exception:
+        custom_hdrs = {}
+
+    headers = api_postman_scanner._build_auth_headers(
+        req.auth_mode, req.auth_value, req.basic_user, req.basic_pass, custom_hdrs
+    )
+    has_auth = bool(headers.get("Authorization") or headers.get("Cookie") or headers.get("X-API-Key"))
+    record, findings = api_postman_scanner._audit_single_endpoint(
+        {"name": target_u, "source": "Postman Quick Send", "method": req.method.upper(), "url": target_u, "headers": {}, "body": req.body},
+        headers,
+        has_auth,
+    )
+    jwt_info = api_postman_scanner.inspect_jwt_token(headers.get("Authorization", "") or req.auth_value)
+    return {"request": record, "findings": findings, "jwt_audit": jwt_info}
+
+
+@app.post("/api/api-scan/start")
+async def start_api_postman_scan(
+    base_url: str = Form(""),
+    auth_mode: str = Form("none"),
+    auth_value: str = Form(""),
+    basic_user: str = Form(""),
+    basic_pass: str = Form(""),
+    headers_json: str = Form("{}"),
+    endpoints_json: str = Form("[]"),
+    collection_file: UploadFile | None = File(None),
+    openapi_file: UploadFile | None = File(None),
+) -> dict[str, Any]:
+    base_u = base_url.strip()
+    if base_u and not base_u.startswith(("http://", "https://")):
+        base_u = "https://" + base_u
+
+    has_coll = collection_file is not None and bool(collection_file.filename)
+    has_spec = openapi_file is not None and bool(openapi_file.filename)
+    try:
+        endpoints = json.loads(endpoints_json) if endpoints_json.strip() else []
+        if not isinstance(endpoints, list):
+            endpoints = []
+    except Exception:
+        endpoints = []
+    try:
+        headers = json.loads(headers_json) if headers_json.strip() else {}
+        if not isinstance(headers, dict):
+            headers = {}
+    except Exception:
+        headers = {}
+
+    if not base_u and not has_coll and not has_spec and not endpoints:
+        raise HTTPException(status_code=400, detail="Provide a Base API URL, Postman Collection JSON, OpenAPI spec, or endpoint.")
+
+    with _scan_lock:
+        if _active_scan["running"]:
+            raise HTTPException(status_code=409, detail="A scan is already running. Stop it first or wait.")
+
+        host_label = urlparse(base_u).netloc if base_u else (
+            Path(collection_file.filename).stem if has_coll else Path(openapi_file.filename).stem if has_spec else "api_scan"
+        )
+        safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", host_label) or "api_scan"
+        scan_id = f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{safe_name}"
+        out_dir = REPORTS_DIR / scan_id
+        upload_dir = out_dir / "uploaded"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+
+        cfg_path = upload_dir / "api-job-config.json"
+        cfg_path.write_text(json.dumps({"endpoints": endpoints, "headers": headers}, indent=2), encoding="utf-8")
+
+        cmd = [
+            sys.executable,
+            str(BASE_DIR / "modules" / "api_postman_scanner.py"),
+            "--report-dir", str(out_dir),
+            "--config-json", str(cfg_path),
+        ]
+        if base_u:
+            cmd.extend(["--base-url", base_u])
+
+        if has_coll and collection_file is not None:
+            coll_dest = upload_dir / re.sub(r"[^a-zA-Z0-9._-]", "_", Path(collection_file.filename or "collection.json").name)
+            with coll_dest.open("wb") as f:
+                f.write(await collection_file.read())
+            cmd.extend(["--collection", str(coll_dest)])
+
+        if has_spec and openapi_file is not None:
+            spec_dest = upload_dir / re.sub(r"[^a-zA-Z0-9._-]", "_", Path(openapi_file.filename or "openapi.yaml").name)
+            with spec_dest.open("wb") as f:
+                f.write(await openapi_file.read())
+            cmd.extend(["--openapi", str(spec_dest)])
+
+        env = os.environ.copy()
+        env["TRIGUARD_API_AUTH_MODE"] = auth_mode.strip()
+        env["TRIGUARD_API_AUTH_VALUE"] = auth_value
+        env["TRIGUARD_API_BASIC_USER"] = basic_user
+        env["TRIGUARD_API_BASIC_PASS"] = basic_pass
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(BASE_DIR),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        _active_scan.update({
+            "running": True,
+            "scan_id": scan_id,
+            "target": base_u or host_label,
+            "pid": proc.pid,
+            "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "exit_code": None,
+            "log_lines": [f"Started Postman & API Security Scan for {base_u or host_label}"],
+            "proc": proc,
+        })
+        t = threading.Thread(target=_reader_thread, args=(proc, scan_id), daemon=True)
+        t.start()
+        return {"scan_id": scan_id, "status": "started"}
+
+
 @app.post("/api/thickclient/scan")
 async def start_thickclient_scan(
     file: UploadFile = File(...),
@@ -337,8 +480,11 @@ def list_scans() -> list[dict[str, Any]]:
                 pass
         docx_files = sorted(f.name for f in entry.glob("*.docx"))
         stype = meta.get("scan_type") or (
-            "thickclient" if (entry / "thickclient-report.json").exists()
-            else ("mobile" if (entry / "mobile-report.json").exists() else "web")
+            "api" if (entry / "api-report.json").exists()
+            else (
+                "thickclient" if (entry / "thickclient-report.json").exists()
+                else ("mobile" if (entry / "mobile-report.json").exists() else "web")
+            )
         )
         scans.append({
             "scan_id": entry.name,
@@ -383,7 +529,9 @@ def get_scan_details(scan_id: str) -> dict[str, Any]:
 @app.post("/api/scans/{scan_id}/rebuild-docx")
 def rebuild_docx(scan_id: str) -> dict[str, Any]:
     scan_dir = _safe_scan_dir(scan_id)
-    if (scan_dir / "thickclient-report.json").exists():
+    if (scan_dir / "api-report.json").exists():
+        files = report_builder.generate_api_docx(scan_dir)
+    elif (scan_dir / "thickclient-report.json").exists():
         files = report_builder.generate_thickclient_docx(scan_dir)
     elif (scan_dir / "mobile-report.json").exists():
         files = report_builder.generate_mobile_docx(scan_dir)

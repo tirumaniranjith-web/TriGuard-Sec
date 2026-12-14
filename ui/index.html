@@ -139,16 +139,22 @@
     .help-card ol, .help-card ul { margin: 6px 0 0 18px; padding: 0; font-size: 12.5px; color: #cbd5e1; }
     .help-card li { margin-bottom: 5px; }
     .help-card code { background: #020617; padding: 1px 5px; border-radius: 4px; color: #38bdf8; font-size: 11.5px; }
+    .pm-row { display: grid; grid-template-columns: 92px 1fr auto auto; gap: 6px; margin-bottom: 6px; align-items: center; }
+    .pm-method { font-weight: 700; font-size: 11px; padding: 6px 4px; }
+    .m-GET { color: #86efac; } .m-POST { color: #fcd34d; } .m-PUT, .m-PATCH { color: #7dd3fc; } .m-DELETE { color: #fca5a5; }
+    .pm-inspector { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-top: 12px; }
+    .pm-pre { background: #020617; border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-family: Consolas, monospace; font-size: 11.5px; white-space: pre-wrap; max-height: 260px; overflow-y: auto; color: #cbd5e1; }
+    textarea { width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-family: Consolas, monospace; font-size: 12px; }
   </style>
 </head>
 <body>
 <header>
   <div>
     <h1>TriGuard-Sec — Unified Security Dashboard</h1>
-    <span>Web &amp; API (Nmap/ffuf/Nuclei/ZAP/Wapiti/Burp/Greybox) • Mobile (.apk/.aab/.ipa • MobSF/APKLeaks/Ostorlab) • Thick Client (.exe/.dll/.msi/.zip) • Word (.docx)</span>
+    <span>Web App • Postman / API Security • Mobile (.apk/.aab/.ipa) • Thick Client (.exe/.dll/.msi/.zip) • Word (.docx)</span>
   </div>
   <div style="display:flex;align-items:center;gap:10px;">
-    <button id="helpHeaderBtn" type="button" class="btn-secondary" style="padding:6px 12px;font-size:12px;border:1px solid var(--accent);" onclick="toggleHelpGuide()">? Help &amp; Steps (Web / APK / EXE)</button>
+    <button id="helpHeaderBtn" type="button" class="btn-secondary" style="padding:6px 12px;font-size:12px;border:1px solid var(--accent);" onclick="toggleHelpGuide()">? Help &amp; Steps (Web / API / APK / EXE)</button>
     <div id="statusBadge" class="badge b-low">Idle</div>
   </div>
 </header>
@@ -162,7 +168,8 @@
         <button type="button" class="pill" onclick="toggleHelpGuide(true)" title="Open step-by-step guide">? Steps</button>
       </div>
       <div class="pill-row" style="margin-bottom:10px;">
-        <button id="modeWebBtn" type="button" class="pill active" onclick="setLauncherMode('web')">Web / API</button>
+        <button id="modeWebBtn" type="button" class="pill active" onclick="setLauncherMode('web')">Web App</button>
+        <button id="modeApiBtn" type="button" class="pill" onclick="setLauncherMode('api')">API / Postman</button>
         <button id="modeMobileBtn" type="button" class="pill" onclick="setLauncherMode('mobile')">Mobile (.apk/.ipa)</button>
         <button id="modeThickBtn" type="button" class="pill" onclick="setLauncherMode('thickclient')">Thick Client (.exe/.zip)</button>
       </div>
@@ -230,6 +237,58 @@
         </div>
         <div class="help-tip">
           <strong>Web Quick Steps:</strong> 1) Enter domain/IP/URL • 2) Uncheck <em>Safe Passive-Only</em> on test/staging apps for active ZAP/Nuclei/Wapiti • 3) Optionally add Greybox login, OpenAPI, or Burp Pro/XML • 4) Click <strong>Start Scan</strong> and download Word (<code>.docx</code>) reports per tool.
+        </div>
+      </div>
+
+      <div id="apiScanForm" style="display:none;">
+        <label>Base API URL (for auto Swagger/OpenAPI discovery &amp; relative paths)</label>
+        <input id="apiBaseUrlInput" type="text" placeholder="e.g., https://api.example.com" />
+
+        <div class="tools-grid" style="margin-top:6px;">
+          <div>
+            <label style="margin-top:4px;">Postman Collection (.json)</label>
+            <input id="apiCollectionFileInput" type="file" accept=".json" style="width:100%;padding:6px;background:var(--panel-2);border:1px dashed var(--accent);border-radius:6px;color:var(--text);font-size:11px;" />
+          </div>
+          <div>
+            <label style="margin-top:4px;">OpenAPI / Swagger (.yaml/.json)</label>
+            <input id="apiOpenApiFileInput" type="file" accept=".yaml,.yml,.json" style="width:100%;padding:6px;background:var(--panel-2);border:1px dashed var(--accent);border-radius:6px;color:var(--text);font-size:11px;" />
+          </div>
+        </div>
+
+        <div class="greybox-box" style="margin-top:10px;">
+          <h3>Postman Authorization &amp; Headers</h3>
+          <label style="margin-top:4px;">Auth Type</label>
+          <select id="apiAuthModeSelect" onchange="toggleApiAuthFields()">
+            <option value="none">No Auth</option>
+            <option value="bearer">Bearer Token (JWT / OAuth2)</option>
+            <option value="apikey">API Key Header (Key:Value or X-API-Key)</option>
+            <option value="cookie">Session Cookie</option>
+            <option value="basic">Basic Auth (Username / Password)</option>
+          </select>
+          <div id="apiAuthValBox" style="display:none;">
+            <label>Token / API Key / Cookie Value</label>
+            <input id="apiAuthValInput" type="password" placeholder="Paste JWT token, X-API-Key: abc, or session=xyz" />
+          </div>
+          <div id="apiBasicBox" style="display:none;">
+            <label>Basic Username</label>
+            <input id="apiBasicUserInput" type="text" placeholder="apiuser" />
+            <label>Basic Password</label>
+            <input id="apiBasicPassInput" type="password" placeholder="••••••••" />
+          </div>
+          <label>Custom Headers (JSON)</label>
+          <input id="apiHeadersInput" type="text" value="{}" placeholder='{"X-Client-Version": "1.0"}' />
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;">
+          <label style="margin:0;">Postman Request Builder (Add Endpoints &amp; Quick-Send)</label>
+          <button type="button" class="pill" onclick="addApiEndpointRow('GET', '/api/v1/health', '')">+ Add Request</button>
+        </div>
+        <div id="apiBuilderRows" style="margin-top:6px;"></div>
+        <label style="margin-top:6px;">JSON Request Body (used for POST / PUT / PATCH rows or Quick-Send)</label>
+        <textarea id="apiBodyInput" rows="2" placeholder='{"email": "user@example.com"}'></textarea>
+
+        <div class="help-tip">
+          <strong>API / Postman Quick Steps:</strong> 1) Enter Base API URL, upload a <strong>Postman Collection (.json)</strong> / <strong>OpenAPI spec</strong>, OR add endpoint rows above • 2) Click <strong>Send</strong> on any row to preview live JSON + security checks instantly • 3) Click <strong>Start Scan</strong> to run full OWASP API Top 10 (Auth/BOLA diff, JWT, CORS, Data Leaks, Rate-Limit, OFFAT &amp; Nuclei API) + 3 Word reports.
         </div>
       </div>
 
@@ -317,6 +376,16 @@
       <button id="liveTabBtn" class="tab-btn" onclick="switchTab('livelog', this)">Live Scan Status</button>
     </div>
 
+    <div id="apiTabs" class="tabs" style="display:none;">
+      <button class="tab-btn active" onclick="switchTab('api_overview', this)">API Overview &amp; Word (.docx)</button>
+      <button class="tab-btn" onclick="switchTab('api_postman', this)">Postman Request Runner</button>
+      <button class="tab-btn" onclick="switchTab('api_vulns', this)">API Vulnerabilities (OWASP Top 10)</button>
+      <button class="tab-btn" onclick="switchTab('api_jwt_specs', this)">JWT, CORS &amp; Exposed Specs</button>
+      <button class="tab-btn" onclick="switchTab('api_offat', this)">OFFAT &amp; Nuclei API</button>
+      <button class="tab-btn" onclick="switchTab('api_shots', this)">Screenshots</button>
+      <button class="tab-btn" onclick="switchTab('livelog', this)">Live Scan Status</button>
+    </div>
+
     <div id="mobileTabs" class="tabs" style="display:none;">
       <button class="tab-btn active" onclick="switchTab('mob_overview', this)">Mobile Overview &amp; MobSF Reports</button>
       <button class="tab-btn" onclick="switchTab('mob_manifest', this)">Manifest / Plist &amp; Permissions</button>
@@ -347,10 +416,11 @@
       </div>
       <div class="pill-row" id="helpSectionPills">
         <button type="button" class="pill active" onclick="renderHelpSection('all', this)">All Guides</button>
-        <button type="button" class="pill" onclick="renderHelpSection('web', this)">1. Web &amp; API Scan</button>
-        <button type="button" class="pill" onclick="renderHelpSection('mobile', this)">2. Mobile App (APK / IPA)</button>
-        <button type="button" class="pill" onclick="renderHelpSection('thick', this)">3. Thick Client (.exe / .zip)</button>
-        <button type="button" class="pill" onclick="renderHelpSection('cli', this)">4. CLI &amp; Word Reports</button>
+        <button type="button" class="pill" onclick="renderHelpSection('web', this)">1. Web App Scan</button>
+        <button type="button" class="pill" onclick="renderHelpSection('api', this)">2. API / Postman</button>
+        <button type="button" class="pill" onclick="renderHelpSection('mobile', this)">3. Mobile (APK / IPA)</button>
+        <button type="button" class="pill" onclick="renderHelpSection('thick', this)">4. Thick Client (.exe)</button>
+        <button type="button" class="pill" onclick="renderHelpSection('cli', this)">5. CLI &amp; Reports</button>
       </div>
       <div id="helpGuideBody"></div>
     </div>
@@ -365,21 +435,146 @@ let launcherMode = "web";
 let dirFilter = "ALL";
 let nucleiFilter = "ALL";
 let zapFilter = "ALL";
+let apiReqFilter = "ALL";
+let apiVulnFilter = "ALL";
+let selectedApiReqIdx = 0;
+let quickSendResult = null;
 
 function setLauncherMode(mode) {
   launcherMode = mode;
   document.getElementById("modeWebBtn").classList.toggle("active", mode === "web");
+  document.getElementById("modeApiBtn").classList.toggle("active", mode === "api");
   document.getElementById("modeMobileBtn").classList.toggle("active", mode === "mobile");
   document.getElementById("modeThickBtn").classList.toggle("active", mode === "thickclient");
   document.getElementById("webScanForm").style.display = mode === "web" ? "block" : "none";
+  document.getElementById("apiScanForm").style.display = mode === "api" ? "block" : "none";
   document.getElementById("mobileScanForm").style.display = mode === "mobile" ? "block" : "none";
   document.getElementById("thickScanForm").style.display = mode === "thickclient" ? "block" : "none";
 }
 
 function triggerScan() {
-  if (launcherMode === "mobile") startMobileScan();
+  if (launcherMode === "api") startApiScan();
+  else if (launcherMode === "mobile") startMobileScan();
   else if (launcherMode === "thickclient") startThickClientScan();
   else startScan();
+}
+
+function toggleApiAuthFields() {
+  const mode = document.getElementById("apiAuthModeSelect").value;
+  document.getElementById("apiAuthValBox").style.display = (mode === "bearer" || mode === "apikey" || mode === "cookie") ? "block" : "none";
+  document.getElementById("apiBasicBox").style.display = (mode === "basic") ? "block" : "none";
+}
+
+function addApiEndpointRow(method = "GET", path = "", body = "") {
+  const wrap = document.getElementById("apiBuilderRows");
+  const row = document.createElement("div");
+  row.className = "pm-row";
+  row.innerHTML = `
+    <select class="pm-method">
+      ${["GET","POST","PUT","PATCH","DELETE","OPTIONS"].map(m => `<option value="${m}" ${m===method?'selected':''}>${m}</option>`).join("")}
+    </select>
+    <input type="text" class="pm-url" value="${esc(path)}" placeholder="/api/v1/users/1 or full URL" />
+    <button type="button" class="pill" onclick="quickSendRow(this)" title="Send single Postman request now">Send</button>
+    <button type="button" class="scan-del-btn" onclick="this.parentElement.remove()" title="Remove row">✕</button>
+  `;
+  row.dataset.body = body || "";
+  wrap.appendChild(row);
+}
+
+function collectApiEndpoints() {
+  const rows = Array.from(document.querySelectorAll("#apiBuilderRows .pm-row"));
+  const sharedBody = document.getElementById("apiBodyInput").value || "";
+  return rows.map(r => {
+    const m = r.querySelector(".pm-method").value;
+    const u = r.querySelector(".pm-url").value.trim();
+    return { method: m, url: u, body: (["POST","PUT","PATCH"].includes(m) ? (r.dataset.body || sharedBody) : "") };
+  }).filter(x => x.url);
+}
+
+async function quickSendRow(btn) {
+  const row = btn.closest(".pm-row");
+  const method = row.querySelector(".pm-method").value;
+  let ep = row.querySelector(".pm-url").value.trim();
+  const baseUrl = document.getElementById("apiBaseUrlInput").value.trim();
+  if (!ep && !baseUrl) { alert("Enter a Base API URL or endpoint path first."); return; }
+  let fullUrl = ep;
+  if (!/^https?:\/\//i.test(fullUrl)) {
+    if (!baseUrl) { alert("Enter a Base API URL (e.g., https://api.example.com) for relative paths."); return; }
+    const normBase = /^https?:\/\//i.test(baseUrl) ? baseUrl.replace(/\/+$/, "") : ("https://" + baseUrl.replace(/\/+$/, ""));
+    fullUrl = normBase + "/" + ep.replace(/^\/+/, "");
+  }
+  btn.disabled = true;
+  btn.textContent = "...";
+  try {
+    const payload = {
+      method,
+      url: fullUrl,
+      auth_mode: document.getElementById("apiAuthModeSelect").value,
+      auth_value: document.getElementById("apiAuthValInput").value,
+      basic_user: document.getElementById("apiBasicUserInput").value,
+      basic_pass: document.getElementById("apiBasicPassInput").value,
+      headers_json: document.getElementById("apiHeadersInput").value || "{}",
+      body: document.getElementById("apiBodyInput").value || "",
+    };
+    const res = await fetch("/api/api-scan/send-once", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) { alert(data.detail || "Request failed"); return; }
+    quickSendResult = data;
+    document.getElementById("webTabs").style.display = "none";
+    document.getElementById("mobileTabs").style.display = "none";
+    document.getElementById("thickTabs").style.display = "none";
+    document.getElementById("apiTabs").style.display = "flex";
+    toggleHelpGuide(false);
+    currentTab = "api_postman";
+    document.querySelectorAll("#apiTabs .tab-btn").forEach((b, i) => b.classList.toggle("active", i === 1));
+    if (!currentData) currentData = { scan_type: "api", target_host: fullUrl, api_scan: { requests: [], findings: [] } };
+    document.getElementById("activeTitle").textContent = `Postman Live Tester: ${method} ${fullUrl}`;
+    document.getElementById("activeSubtitle").textContent = `HTTP ${data.request.status_code} • ${data.request.elapsed_ms} ms • ${(data.findings || []).length} security findings flagged`;
+    renderTab();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Send";
+  }
+}
+
+async function startApiScan() {
+  const baseUrl = document.getElementById("apiBaseUrlInput").value.trim();
+  const collEl = document.getElementById("apiCollectionFileInput");
+  const specEl = document.getElementById("apiOpenApiFileInput");
+  const endpoints = collectApiEndpoints();
+  if (!baseUrl && (!collEl.files || !collEl.files.length) && (!specEl.files || !specEl.files.length) && !endpoints.length) {
+    alert("Enter a Base API URL, upload a Postman Collection / OpenAPI file, or add an endpoint row.");
+    return;
+  }
+  const fd = new FormData();
+  fd.append("base_url", baseUrl);
+  fd.append("auth_mode", document.getElementById("apiAuthModeSelect").value);
+  fd.append("auth_value", document.getElementById("apiAuthValInput").value);
+  fd.append("basic_user", document.getElementById("apiBasicUserInput").value);
+  fd.append("basic_pass", document.getElementById("apiBasicPassInput").value);
+  fd.append("headers_json", document.getElementById("apiHeadersInput").value || "{}");
+  fd.append("endpoints_json", JSON.stringify(endpoints));
+  if (collEl.files && collEl.files.length) fd.append("collection_file", collEl.files[0]);
+  if (specEl.files && specEl.files.length) fd.append("openapi_file", specEl.files[0]);
+
+  const res = await fetch("/api/api-scan/start", { method: "POST", body: fd });
+  if (!res.ok) {
+    const err = await res.json();
+    alert(err.detail || "Failed to start Postman API scan");
+    return;
+  }
+  document.getElementById("apiAuthValInput").value = "";
+  document.getElementById("apiBasicPassInput").value = "";
+  const out = await res.json();
+  wasRunning = true;
+  quickSendResult = null;
+  currentScanId = out.scan_id;
+  currentTab = "api_overview";
+  await loadScans();
+  await selectScan(out.scan_id, true);
+  pollStatus();
 }
 
 function toggleAuthFields() {
@@ -642,7 +837,7 @@ async function loadScans() {
   list.innerHTML = scans.map(s => `
     <div class="scan-item ${s.scan_id === currentScanId ? 'active' : ''}" onclick="selectScan('${esc(s.scan_id)}')">
       <div style="min-width:0;flex:1;">
-        <div><span class="badge ${s.scan_type==='mobile'?'b-med':'b-low'}" style="margin-right:4px;">${esc((s.scan_type||'web').toUpperCase())}</span><strong>${esc(s.target_host)}</strong></div>
+        <div><span class="badge ${s.scan_type==='api'?'b-ok':(s.scan_type==='mobile'?'b-med':(s.scan_type==='thickclient'?'b-high':'b-low'))}" style="margin-right:4px;">${esc((s.scan_type||'web').toUpperCase())}</span><strong>${esc(s.target_host)}</strong></div>
         <div class="muted">${esc(s.scan_id)} • ${s.docx_count} Word files</div>
       </div>
       <button type="button" class="scan-del-btn" title="Delete scan" onclick="deleteScan(event, '${esc(s.scan_id)}')">Delete</button>
@@ -658,33 +853,42 @@ async function selectScan(scanId, preserveTab = false) {
   const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}`);
   if (!res.ok) return;
   currentData = await res.json();
-  const isThick = currentData.scan_type === "thickclient" || Boolean(currentData.thickclient);
-  const isMobile = !isThick && (currentData.scan_type === "mobile" || Boolean(currentData.mobile));
-  document.getElementById("webTabs").style.display = (!isMobile && !isThick) ? "flex" : "none";
+  const isApi = currentData.scan_type === "api" || Boolean(currentData.api_scan);
+  const isThick = !isApi && (currentData.scan_type === "thickclient" || Boolean(currentData.thickclient));
+  const isMobile = !isApi && !isThick && (currentData.scan_type === "mobile" || Boolean(currentData.mobile));
+  document.getElementById("webTabs").style.display = (!isApi && !isMobile && !isThick) ? "flex" : "none";
+  document.getElementById("apiTabs").style.display = isApi ? "flex" : "none";
   document.getElementById("mobileTabs").style.display = isMobile ? "flex" : "none";
   document.getElementById("thickTabs").style.display = isThick ? "flex" : "none";
 
-  if (isThick && !currentTab.startsWith("tc_") && currentTab !== "livelog") {
+  if (isApi && !currentTab.startsWith("api_") && currentTab !== "livelog") {
+    currentTab = "api_overview";
+    document.querySelectorAll("#apiTabs .tab-btn").forEach((b, i) => b.classList.toggle("active", i === 0));
+  } else if (isThick && !currentTab.startsWith("tc_") && currentTab !== "livelog") {
     currentTab = "tc_overview";
     document.querySelectorAll("#thickTabs .tab-btn").forEach((b, i) => b.classList.toggle("active", i === 0));
   } else if (isMobile && !currentTab.startsWith("mob_") && currentTab !== "livelog") {
     currentTab = "mob_overview";
     document.querySelectorAll("#mobileTabs .tab-btn").forEach((b, i) => b.classList.toggle("active", i === 0));
-  } else if (!isMobile && !isThick && (currentTab.startsWith("mob_") || currentTab.startsWith("tc_"))) {
+  } else if (!isApi && !isMobile && !isThick && (currentTab.startsWith("mob_") || currentTab.startsWith("tc_") || currentTab.startsWith("api_"))) {
     currentTab = "overview";
     document.querySelectorAll("#webTabs .tab-btn").forEach((b, i) => b.classList.toggle("active", i === 0));
   }
 
-  document.getElementById("activeTitle").textContent = isThick
-    ? `Thick Client: ${currentData.thickclient?.binary_info?.file_name || currentData.target_host}`
-    : (isMobile
-      ? `Mobile App: ${currentData.mobile?.app_info?.app_name || currentData.target_host}`
-      : `Target: ${currentData.target_host}`);
-  document.getElementById("activeSubtitle").textContent = isThick
-    ? `Folder: ${scanId}  •  Type: ${currentData.thickclient?.binary_info?.binary_type || 'PE'}  •  Arch: ${currentData.thickclient?.binary_info?.architecture || '-'}`
-    : (isMobile
-      ? `Folder: ${scanId}  •  Platform: ${currentData.mobile?.app_info?.platform || 'Mobile'}  •  Package: ${currentData.target_host}`
-      : `Folder: ${scanId}  •  Web URL: ${currentData.meta?.base_url || 'N/A'}  •  Auth: ${currentData.meta?.auth_status || 'Blackbox'}`);
+  document.getElementById("activeTitle").textContent = isApi
+    ? `Postman / API: ${currentData.api_scan?.base_url !== '-' ? currentData.api_scan?.base_url : currentData.target_host}`
+    : (isThick
+      ? `Thick Client: ${currentData.thickclient?.binary_info?.file_name || currentData.target_host}`
+      : (isMobile
+        ? `Mobile App: ${currentData.mobile?.app_info?.app_name || currentData.target_host}`
+        : `Target: ${currentData.target_host}`));
+  document.getElementById("activeSubtitle").textContent = isApi
+    ? `Folder: ${scanId}  •  Collection: ${currentData.api_scan?.collection_name || '-'}  •  Auth: ${currentData.api_scan?.auth_mode || 'none'}`
+    : (isThick
+      ? `Folder: ${scanId}  •  Type: ${currentData.thickclient?.binary_info?.binary_type || 'PE'}  •  Arch: ${currentData.thickclient?.binary_info?.architecture || '-'}`
+      : (isMobile
+        ? `Folder: ${scanId}  •  Platform: ${currentData.mobile?.app_info?.platform || 'Mobile'}  •  Package: ${currentData.target_host}`
+        : `Folder: ${scanId}  •  Web URL: ${currentData.meta?.base_url || 'N/A'}  •  Auth: ${currentData.meta?.auth_status || 'Blackbox'}`));
   document.getElementById("rebuildBtn").style.display = "inline-block";
   document.querySelectorAll(".scan-item").forEach(el => {
     el.classList.toggle("active", el.textContent.includes(scanId));
@@ -721,7 +925,186 @@ function renderTab() {
   const d = currentData;
   const wa = d.web_audit || {};
 
-  if (currentTab === "tc_overview") {
+  if (currentTab === "api_overview") {
+    const ap = d.api_scan || {};
+    const reqs = ap.requests || [];
+    const findings = ap.findings || [];
+    const highCnt = findings.filter(f => ["CRITICAL","HIGH"].includes((f.severity||"").toUpperCase())).length;
+    const unauthExposed = reqs.filter(r => r.unauth_status === 200 || r.unauth_status === 201).length;
+    const corsIssues = findings.filter(f => (f.category||"").includes("CORS")).length;
+    const dlCards = (d.docx_files || []).map(f => `
+      <div class="dl-card">
+        <div>
+          <div style="font-size:13px;font-weight:600;">${esc(f)}</div>
+          <div class="muted">Microsoft Word Report</div>
+        </div>
+        <a href="/api/scans/${encodeURIComponent(currentScanId)}/download/${encodeURIComponent(f)}">Download</a>
+      </div>
+    `).join("") || `<div class="muted">Scanning... API Word reports will appear automatically once finished.</div>`;
+    container.innerHTML = `
+      <div class="kpis">
+        <div class="kpi"><div class="num">${ap.security_score ?? '-'} / 100</div><div class="lbl">API Security Score</div></div>
+        <div class="kpi"><div class="num">${reqs.length}</div><div class="lbl">Postman Requests Run</div></div>
+        <div class="kpi"><div class="num">${highCnt} / ${findings.length}</div><div class="lbl">High+Crit / Total Vulns</div></div>
+        <div class="kpi"><div class="num">${unauthExposed}</div><div class="lbl">Unauth 200 Endpoints</div></div>
+        <div class="kpi"><div class="num">${corsIssues}</div><div class="lbl">CORS Misconfigs</div></div>
+        <div class="kpi"><div class="num">${(ap.discovered_specs || []).length}</div><div class="lbl">Exposed API Specs</div></div>
+      </div>
+      <h3>API Workspace Metadata</h3>
+      <table><tbody>
+        <tr><th>Base API URL</th><td><code>${esc(ap.base_url || '-')}</code></td><th>Collection</th><td>${esc(ap.collection_name || '-')}</td></tr>
+        <tr><th>Auth Mode</th><td>${esc(ap.auth_mode || 'none')}</td><th>JWT Audited</th><td>${ap.jwt_audit ? 'Yes' : 'No'}</td></tr>
+        <tr><th>OFFAT Checks</th><td>${(ap.offat_results || []).length}</td><th>Nuclei API Hits</th><td>${(ap.nuclei_results || []).length}</td></tr>
+      </tbody></table>
+      <h3 style="margin-top:16px;">Separate API Word (.docx) Reports</h3>
+      <div class="dl-grid">${dlCards}</div>
+    `;
+  } else if (currentTab === "api_postman") {
+    const ap = d.api_scan || {};
+    const allReqs = ap.requests || [];
+    const liveBlock = quickSendResult ? (() => {
+      const qr = quickSendResult.request;
+      const qf = quickSendResult.findings || [];
+      return `
+        <div class="pm-inspector" style="border-color:var(--accent);margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <div><span class="badge b-ok">LIVE POSTMAN SEND</span> <strong class="m-${esc(qr.method)}">${esc(qr.method)}</strong> <code>${esc(qr.url)}</code></div>
+            <div><span class="badge ${qr.status_code>=200&&qr.status_code<300?'b-ok':(qr.status_code>=500?'b-high':'b-med')}">HTTP ${qr.status_code} ${esc(qr.reason)}</span> <span class="muted">${qr.elapsed_ms} ms • ${qr.size_bytes} B</span></div>
+          </div>
+          <div class="tools-grid" style="margin-top:10px;gap:12px;">
+            <div>
+              <div class="muted" style="margin-bottom:4px;">Pretty Response Body</div>
+              <div class="pm-pre">${esc(qr.response_body || '(empty)')}</div>
+            </div>
+            <div>
+              <div class="muted" style="margin-bottom:4px;">Security Findings (${qf.length}) &amp; Assertions</div>
+              ${(qr.assertions || []).map(a => `<div style="font-size:12px;margin-bottom:3px;"><span class="badge ${a.passed?'b-ok':'b-high'}">${a.passed?'PASS':'FAIL'}</span> ${esc(a.name)} (${esc(a.detail)})</div>`).join("")}
+              ${qf.map(f => `<div style="font-size:12px;margin-top:6px;">${sevBadge(f.severity)} <strong>${esc(f.title)}</strong><div class="muted">${esc(f.remediation)}</div></div>`).join("") || `<div class="muted" style="margin-top:6px;">No issues detected on this quick check.</div>`}
+            </div>
+          </div>
+        </div>`;
+    })() : "";
+
+    const filtered = allReqs.filter(r => {
+      if (apiReqFilter === "PASS") return r.all_passed;
+      if (apiReqFilter === "ISSUES") return !r.all_passed;
+      if (apiReqFilter === "UNAUTH") return r.unauth_status === 200 || r.unauth_status === 201;
+      if (apiReqFilter === "ERR") return r.status_code >= 400 || r.status_code === 0;
+      return true;
+    });
+    if (selectedApiReqIdx >= filtered.length) selectedApiReqIdx = 0;
+    const activeReq = filtered[selectedApiReqIdx];
+    const pills = [
+      ["ALL", `All (${allReqs.length})`],
+      ["ISSUES", `With Issues (${allReqs.filter(r=>!r.all_passed).length})`],
+      ["PASS", `Passed (${allReqs.filter(r=>r.all_passed).length})`],
+      ["UNAUTH", `Unauth 200 (${allReqs.filter(r=>r.unauth_status===200||r.unauth_status===201).length})`],
+      ["ERR", `4xx / 5xx (${allReqs.filter(r=>r.status_code>=400||r.status_code===0).length})`],
+    ].map(([k, lbl]) => `<button class="pill ${apiReqFilter===k?'active':''}" onclick="apiReqFilter='${k}';selectedApiReqIdx=0;renderTab();">${lbl}</button>`).join("");
+
+    const rows = filtered.map((r, i) => `
+      <tr style="cursor:pointer;${i===selectedApiReqIdx?'background:#0f2942;':''}" onclick="selectedApiReqIdx=${i};renderTab();">
+        <td><strong class="m-${esc(r.method)}">${esc(r.method)}</strong></td>
+        <td><code>${esc(r.url)}</code><div class="muted">${esc(r.name)} (${esc(r.source)})</div></td>
+        <td><span class="badge ${r.status_code>=200&&r.status_code<300?'b-ok':(r.status_code>=500||r.status_code===0?'b-high':'b-med')}">${r.status_code}</span></td>
+        <td>${r.unauth_status !== null && r.unauth_status !== undefined ? `<span class="badge ${r.unauth_status===200?'b-high':'b-ok'}">${r.unauth_status}</span>` : '-'}</td>
+        <td>${r.elapsed_ms} ms</td>
+        <td>${esc(r.cors_status)}</td>
+        <td>${r.all_passed ? `<span class="badge b-ok">PASS</span>` : `<span class="badge b-high">ISSUES</span>`}</td>
+      </tr>
+    `).join("") || `<tr><td colspan="7" class="muted">No requests run yet. Use the Postman Request Builder on the left and click Send or Start Scan.</td></tr>`;
+
+    const inspector = activeReq ? `
+      <div class="pm-inspector">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <div><strong>Inspector:</strong> <span class="m-${esc(activeReq.method)}">${esc(activeReq.method)}</span> <code>${esc(activeReq.url)}</code></div>
+          <div class="muted">HTTP ${activeReq.status_code} • ${activeReq.elapsed_ms} ms • ${activeReq.size_bytes} bytes</div>
+        </div>
+        <div style="margin-bottom:8px;">
+          ${(activeReq.assertions || []).map(a => `<span class="badge ${a.passed?'b-ok':'b-high'}" style="margin-right:6px;">${a.passed?'PASS':'FAIL'}: ${esc(a.name)}</span>`).join("")}
+        </div>
+        <div class="tools-grid" style="gap:12px;">
+          <div>
+            <div class="muted" style="margin-bottom:4px;">Response Body (Pretty Preview)</div>
+            <div class="pm-pre">${esc(activeReq.response_body || '(empty)')}</div>
+          </div>
+          <div>
+            <div class="muted" style="margin-bottom:4px;">Response Headers &amp; Request</div>
+            <div class="pm-pre">${esc(JSON.stringify({ request_headers: activeReq.request_headers, request_body: activeReq.request_body || null, response_headers: activeReq.response_headers }, null, 2))}</div>
+          </div>
+        </div>
+      </div>` : "";
+
+    container.innerHTML = `${liveBlock}<div class="pill-row">${pills}</div><table><thead><tr><th>Method</th><th>Endpoint</th><th>Auth Status</th><th>No-Auth</th><th>Time</th><th>CORS</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>${inspector}`;
+  } else if (currentTab === "api_vulns") {
+    const allF = (d.api_scan?.findings) || [];
+    const filtered = allF.filter(f => {
+      const s = (f.severity || "").toUpperCase();
+      const c = (f.category || "").toUpperCase();
+      if (apiVulnFilter === "HIGH") return s === "CRITICAL" || s === "HIGH";
+      if (apiVulnFilter === "AUTH") return c.includes("API1") || c.includes("API2") || c.includes("API5");
+      if (apiVulnFilter === "CORS") return c.includes("CORS") || c.includes("API8");
+      if (apiVulnFilter === "DATA") return c.includes("API3") || c.includes("JWT");
+      return true;
+    });
+    const pills = [
+      ["ALL", `All Findings (${allF.length})`],
+      ["HIGH", `Critical / High (${allF.filter(f=>['CRITICAL','HIGH'].includes((f.severity||'').toUpperCase())).length})`],
+      ["AUTH", "Auth / BOLA"],
+      ["CORS", "CORS / Headers / Misconfig"],
+      ["DATA", "Data Leaks / JWT"],
+    ].map(([k, lbl]) => `<button class="pill ${apiVulnFilter===k?'active':''}" onclick="apiVulnFilter='${k}';renderTab();">${lbl}</button>`).join("");
+    const rows = filtered.map(f => `
+      <tr>
+        <td>${sevBadge(f.severity)}</td>
+        <td><strong>${esc(f.category)}</strong></td>
+        <td><code>${esc(f.endpoint)}</code></td>
+        <td><strong>${esc(f.title)}</strong><div class="muted">Evidence: ${esc(f.evidence)}</div><div style="font-size:11.5px;color:#86efac;margin-top:2px;">Fix: ${esc(f.remediation)}</div></td>
+      </tr>
+    `).join("") || `<tr><td colspan="4" class="muted">No API security vulnerabilities matched this filter.</td></tr>`;
+    container.innerHTML = `<div class="pill-row">${pills}</div><table><thead><tr><th>Severity</th><th>OWASP API Category</th><th>Endpoint</th><th>Vulnerability, Evidence &amp; Remediation</th></tr></thead><tbody>${rows}</tbody></table>`;
+  } else if (currentTab === "api_jwt_specs") {
+    const ap = d.api_scan || {};
+    const j = ap.jwt_audit;
+    const jwtHtml = j
+      ? `<div class="pm-inspector" style="margin-bottom:14px;">
+           <h3 style="margin:0 0 8px;">Decoded Bearer JWT Audit (Sensitive Claims Masked)</h3>
+           <div class="tools-grid" style="gap:12px;">
+             <div><div class="muted">JWT Header</div><div class="pm-pre">${esc(JSON.stringify(j.header || {}, null, 2))}</div></div>
+             <div><div class="muted">JWT Claims</div><div class="pm-pre">${esc(JSON.stringify(j.claims || {}, null, 2))}</div></div>
+           </div>
+           <div style="margin-top:8px;">${(j.findings || []).map(jf => `<div>${sevBadge(jf.severity)} <strong>${esc(jf.title)}</strong> — ${esc(jf.detail)}</div>`).join("") || `<span class="badge b-ok">No structural JWT issues flagged</span>`}</div>
+         </div>`
+      : `<div class="muted" style="margin-bottom:14px;">No Bearer JWT token was supplied in this scan.</div>`;
+    const specsRows = (ap.discovered_specs || []).map(s =>
+      `<tr><td><code>${esc(s.path)}</code></td><td><code>${esc(s.url)}</code></td><td><span class="badge b-med">${s.status}</span></td><td>${s.size} bytes</td></tr>`
+    ).join("") || `<tr><td colspan="4" class="muted">No exposed OpenAPI / Swagger / GraphQL specs discovered.</td></tr>`;
+    container.innerHTML = `${jwtHtml}<h3>Discovered OpenAPI / Swagger / GraphQL Endpoints</h3><table><thead><tr><th>Path</th><th>URL</th><th>Status</th><th>Size</th></tr></thead><tbody>${specsRows}</tbody></table>`;
+  } else if (currentTab === "api_offat") {
+    const ap = d.api_scan || {};
+    const offRows = (ap.offat_results || []).slice(0, 150).map(o =>
+      `<tr><td>${esc(o.test_name || o.test || "-")}</td><td>${esc(o.method || "-")}</td><td><code>${esc(o.endpoint || o.url || "-")}</code></td><td>${esc(o.response_status_code || o.status_code || "-")}</td><td>${esc(o.result ?? o.success ?? "-")}</td></tr>`
+    ).join("") || `<tr><td colspan="5" class="muted">No OFFAT results (upload an OpenAPI YAML/JSON file to trigger OFFAT fuzzing).</td></tr>`;
+    const nucRows = (ap.nuclei_results || []).slice(0, 150).map(n =>
+      `<tr><td>${sevBadge((n.info||{}).severity || 'info')}</td><td><strong>${esc((n.info||{}).name || n['template-id'])}</strong></td><td><code>${esc(n['matched-at'] || n.host || '-')}</code></td></tr>`
+    ).join("") || `<tr><td colspan="3" class="muted">No Nuclei API template findings recorded.</td></tr>`;
+    container.innerHTML = `
+      <h3>OFFAT OpenAPI Fuzzing Results</h3>
+      <table><thead><tr><th>Test</th><th>Method</th><th>Endpoint</th><th>Status</th><th>Result</th></tr></thead><tbody>${offRows}</tbody></table>
+      <h3 style="margin-top:18px;">Nuclei API &amp; Exposure Results</h3>
+      <table><thead><tr><th>Severity</th><th>Template</th><th>Matched URL</th></tr></thead><tbody>${nucRows}</tbody></table>
+    `;
+  } else if (currentTab === "api_shots") {
+    const shots = (d.api_scan?.screenshots) || [];
+    if (!shots.length) {
+      container.innerHTML = `<div class="muted">No API summary screenshot generated yet.</div>`;
+      return;
+    }
+    container.innerHTML = `<div class="shot-grid">${shots.map(s => {
+      const fname = s.file.split("/").pop();
+      return `<div class="shot-card"><div><strong>${esc(s.title)}</strong></div><img src="/api/scans/${encodeURIComponent(currentScanId)}/screenshots/${encodeURIComponent(fname)}" alt="${esc(s.title)}" /></div>`;
+    }).join("")}</div>`;
+  } else if (currentTab === "tc_overview") {
     const tc = d.thickclient || {};
     const b = tc.binary_info || {};
     const sig = tc.signature || {};
@@ -1122,19 +1505,29 @@ function renderHelpSection(section, btnEl) {
   }
   const webCard = `
     <div class="help-card">
-      <h3>1. Web &amp; API Security Scan (Blackbox &amp; Greybox)</h3>
+      <h3>1. Web App Security Scan (Blackbox &amp; Greybox)</h3>
       <ol>
-        <li>Select <strong>Web / API</strong> at the top-left and enter your target domain, URL, or IP (or click a recent target pill).</li>
+        <li>Select <strong>Web App</strong> at the top-left and enter your target domain, URL, or IP (or click a recent target pill).</li>
         <li>Keep <strong>Safe Passive-Only</strong> checked on live/production domains; <strong>uncheck</strong> it on local/staging test apps (e.g. OWASP Juice Shop) to enable <strong>OWASP ZAP Deep Active Scan + Nuclei DAST + Wapiti</strong>.</li>
-        <li>Check <strong>Full 65k Nmap Ports</strong> if you need all TCP ports audited instead of the top 1,000 (includes Service Versions, HTTP Methods, SSL/TLS Ciphers &amp; Cert screenshots).</li>
-        <li><strong>Greybox Auth (Deep Post-Login):</strong> Select <code>Bearer / API Key</code>, <code>Session Cookie</code>, or <code>Form Login</code> to scan authenticated endpoints &amp; JS bundles (passwords are kept in memory only).</li>
-        <li><strong>Burp Suite &amp; OpenAPI:</strong> Provide an OpenAPI YAML/JSON file for OFFAT/ZAP/Nuclei, or connect <strong>Burp Proxy / Burp Pro REST API / Burp XML</strong>.</li>
-        <li>Watch progress in the live log and download per-tool <code>.docx</code> reports (<code>00_Executive_Summary.docx</code> through <code>10_Burp_Suite_Report.docx</code>).</li>
+        <li>Check <strong>Full 65k Nmap Ports</strong> to audit all TCP ports (Service Versions, HTTP Methods, SSL/TLS Ciphers &amp; Cert screenshots).</li>
+        <li><strong>Greybox Auth (Deep Post-Login):</strong> Select <code>Bearer / API Key</code>, <code>Session Cookie</code>, or <code>Form Login</code> (passwords stay in memory only).</li>
+        <li><strong>Burp Suite &amp; OpenAPI:</strong> Provide an OpenAPI YAML/JSON file or connect <strong>Burp Proxy / Burp Pro REST API / Burp XML</strong>.</li>
+      </ol>
+    </div>`;
+  const apiCard = `
+    <div class="help-card">
+      <h3>2. Postman &amp; API Security Testing (OWASP API Top 10)</h3>
+      <ol>
+        <li>Select <strong>API / Postman</strong> at the top-left.</li>
+        <li>Enter a <strong>Base API URL</strong>, upload a <strong>Postman Collection (<code>.json</code>)</strong> and/or <strong>OpenAPI / Swagger (<code>.yaml/.json</code>)</strong>, or build requests directly with <strong>+ Add Request</strong>.</li>
+        <li>Configure <strong>Postman Authorization</strong> (No Auth, Bearer JWT, API Key, Cookie, or Basic Auth) and optional Custom Headers.</li>
+        <li>Click <strong>Send</strong> next to any endpoint row to preview the live JSON response + immediate security findings without waiting, OR click <strong>Start Scan</strong> to run all endpoints + Auth/Unauth diff (BOLA), JWT audit, CORS checks, Rate-Limit checks, Data-Leak scan, OFFAT &amp; Nuclei API.</li>
+        <li>Inspect the <strong>Postman Request Runner</strong> click-to-view Response Inspector and download 3 Word (<code>.docx</code>) API reports.</li>
       </ol>
     </div>`;
   const mobileCard = `
     <div class="help-card">
-      <h3>2. Mobile App Security Scan (.apk / .aab / .ipa)</h3>
+      <h3>3. Mobile App Security Scan (.apk / .aab / .ipa)</h3>
       <ol>
         <li>Click <strong>Mobile (.apk/.ipa)</strong> in the mode switcher on the left panel.</li>
         <li>Upload an Android <code>.apk</code> / <code>.aab</code> or iOS <code>.ipa</code> package.</li>
@@ -1150,7 +1543,7 @@ function renderHelpSection(section, btnEl) {
     </div>`;
   const thickCard = `
     <div class="help-card">
-      <h3>3. Thick-Client Security Scan (.exe / .dll / .msi / .zip)</h3>
+      <h3>4. Thick-Client Security Scan (.exe / .dll / .msi / .zip)</h3>
       <ol>
         <li>Click <strong>Thick Client (.exe/.zip)</strong> in the mode switcher on the left panel.</li>
         <li>Upload a Windows <code>.exe</code>, <code>.dll</code>, <code>.msi</code>, or a <code>.zip</code> archive containing the desktop app binaries and <code>.config</code> / <code>.json</code> files.</li>
@@ -1159,7 +1552,7 @@ function renderHelpSection(section, btnEl) {
             <li><strong>Binary Hardening (<code>winchecksec</code> + <code>pefile</code> + <code>LIEF</code>):</strong> Audits ASLR, High-Entropy VA, DEP/NX, CFG, SafeSEH, RFG, GS, and .NET/Electron frameworks.</li>
             <li><strong>Authenticode Signature (<code>signify</code> + Windows Trust):</strong> Checks publisher cert validity and chain trust.</li>
             <li><strong>DLLs, Sections &amp; PDB Leaks:</strong> Detects packed/RWX sections, third-party DLL imports, legacy unsafe APIs, and local PDB build path leaks.</li>
-            <li><strong>Secrets, Configs &amp; YARA:</strong> Extracts masked keys/DB strings, cleartext <code>http://</code> vs <code>https://</code> endpoints, and insecure <code>.config</code> flags (<code>debug="true"</code>, <code>customErrors mode="Off"</code>).</li>
+            <li><strong>Secrets, Configs &amp; YARA:</strong> Extracts masked keys/DB strings, cleartext <code>http://</code> vs <code>https://</code> endpoints, and insecure <code>.config</code> flags.</li>
           </ul>
         </li>
         <li>Download the 3 Word reports + hardening summary card (<code>01_thickclient_hardening.png</code>).</li>
@@ -1167,25 +1560,28 @@ function renderHelpSection(section, btnEl) {
     </div>`;
   const cliCard = `
     <div class="help-card">
-      <h3>4. PowerShell CLI, Word (.docx) Reports &amp; History</h3>
+      <h3>5. PowerShell / Python CLI, Word (.docx) Reports &amp; History</h3>
       <ul>
         <li><strong>Passive Web CLI:</strong> <code>.\\run-scan.ps1 -Target "example.com" -PassiveOnly</code></li>
         <li><strong>Active Web CLI:</strong> <code>.\\run-scan.ps1 -Target "http://localhost:3000"</code></li>
-        <li><strong>Greybox Auth CLI:</strong> <code>.\\run-scan.ps1 -Target "https://app.example.com" -AuthMode form -LoginUrl "..." -Username "..." -Password "..."</code></li>
+        <li><strong>Postman / API CLI:</strong> <code>python .\\modules\\api_postman_scanner.py --base-url "https://api.example.com" --collection ".\postman.json" --report-dir .\\reports\\api</code></li>
         <li><strong>Mobile CLI:</strong> <code>python .\\modules\\mobile_scanner.py --file app.apk --report-dir .\\reports\\mob</code></li>
         <li><strong>Thick-Client CLI:</strong> <code>python .\\modules\\thickclient_scanner.py --file App.exe --report-dir .\\reports\\tc</code></li>
-        <li><strong>Manage History:</strong> Click any past scan in <strong>Scan History</strong> to switch views, click <strong>Regenerate Word (.docx) Reports</strong> to rebuild reports, or click <strong>Delete</strong> to remove old reports.</li>
+        <li><strong>Manage History:</strong> Click any past scan in <strong>Scan History</strong> to switch views, click <strong>Regenerate Word (.docx) Reports</strong>, or click <strong>Delete</strong>.</li>
       </ul>
     </div>`;
 
   const blocks = [];
   if (section === "all" || section === "web") blocks.push(webCard);
+  if (section === "all" || section === "api") blocks.push(apiCard);
   if (section === "all" || section === "mobile") blocks.push(mobileCard);
   if (section === "all" || section === "thick") blocks.push(thickCard);
   if (section === "all" || section === "cli") blocks.push(cliCard);
   document.getElementById("helpGuideBody").innerHTML = `<div class="help-grid">${blocks.join("")}</div>`;
 }
 
+addApiEndpointRow("GET", "/api/v1/health", "");
+addApiEndpointRow("GET", "/api/v1/users/1", "");
 loadScans();
 pollStatus();
 setInterval(pollStatus, 2000);

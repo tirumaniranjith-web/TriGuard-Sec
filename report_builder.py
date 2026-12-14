@@ -481,6 +481,22 @@ def collect_scan_data(report_dir: Path, target_host: str = "") -> dict[str, Any]
         if not target_host and "_" in report_dir.name:
             target_host = report_dir.name.split("_", 1)[1]
 
+    if meta.get("scan_type") == "api" or (report_dir / "api-report.json").exists():
+        api_path = report_dir / "api-report.json"
+        api_data = {}
+        if api_path.exists():
+            try:
+                api_data = json.loads(api_path.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                api_data = {}
+        return {
+            "meta": meta,
+            "scan_type": "api",
+            "target_host": target_host or meta.get("target_host", "api"),
+            "report_dir": str(report_dir),
+            "api_scan": api_data,
+        }
+
     if meta.get("scan_type") == "thickclient" or (report_dir / "thickclient-report.json").exists():
         tc_path = report_dir / "thickclient-report.json"
         tc_data = {}
@@ -1225,12 +1241,162 @@ def generate_thickclient_docx(report_dir: Path) -> list[str]:
     return generated
 
 
+def generate_api_docx(report_dir: Path) -> list[str]:
+    """Generates separate Word (.docx) reports for Postman & OWASP API Security scans."""
+    api_path = report_dir / "api-report.json"
+    if not api_path.exists():
+        return []
+    ap = json.loads(api_path.read_text(encoding="utf-8", errors="replace"))
+    base_url = ap.get("base_url") or ap.get("collection_name") or "API Target"
+    score = ap.get("security_score", 0)
+    reqs = ap.get("requests", [])
+    findings = ap.get("findings", [])
+    specs = ap.get("discovered_specs", [])
+    jwt_info = ap.get("jwt_audit") or {}
+    generated: list[str] = []
+
+    # 1. API Executive Security Report
+    doc0 = _new_doc(
+        f"TriGuard-Sec Postman & API Security Report — {base_url}",
+        f"Security Score: {score}/100  |  Endpoints Tested: {len(reqs)}  |  Findings: {len(findings)}  |  Auth: {ap.get('auth_mode', 'none')}",
+    )
+    doc0.add_heading("1. API Security Assessment Summary", level=1)
+    summary_rows = [
+        ["Base API URL", str(ap.get("base_url", "-"))],
+        ["Postman Collection", str(ap.get("collection_name", "-"))],
+        ["Auth Mode", str(ap.get("auth_mode", "none"))],
+        ["API Security Score", f"{score} / 100"],
+        ["Requests Executed", str(len(reqs))],
+        ["Total API Findings", str(len(findings))],
+        ["Exposed OpenAPI/GraphQL Specs", str(len(specs))],
+        ["JWT Audited", "Yes" if jwt_info else "No"],
+    ]
+    _add_styled_table(doc0, ["Metric", "Value"], summary_rows, [2.4, 4.6])
+
+    if specs:
+        doc0.add_heading("2. Exposed OpenAPI / Swagger / GraphQL Endpoints", level=1)
+        _add_styled_table(
+            doc0,
+            ["Path", "URL", "HTTP Status", "Size (bytes)"],
+            [[s["path"], s["url"], str(s["status"]), str(s["size"])] for s in specs],
+            [1.6, 3.6, 0.9, 0.9],
+        )
+
+    if jwt_info:
+        doc0.add_heading("3. JWT Token Structure Audit", level=1)
+        _add_styled_table(
+            doc0,
+            ["Section", "Decoded Value (Sensitive Claims Masked)"],
+            [
+                ["Header", json.dumps(jwt_info.get("header", {}))],
+                ["Claims", json.dumps(jwt_info.get("claims", {}))[:800]],
+            ],
+            [1.5, 5.5],
+        )
+
+    _embed_screenshots(doc0, report_dir, ap.get("screenshots", []))
+    out0 = report_dir / "00_API_Security_Executive_Report.docx"
+    doc0.save(out0)
+    generated.append(out0.name)
+
+    # 2. Postman Requests & Responses Report
+    doc1 = _new_doc(
+        f"Postman Request Runner Results — {base_url}",
+        f"Total Requests: {len(reqs)}  |  Passed Checks: {sum(1 for r in reqs if r.get('all_passed'))}",
+    )
+    doc1.add_heading("1. Postman Endpoint Execution Matrix", level=1)
+    _add_styled_table(
+        doc1,
+        ["Method", "Endpoint URL", "Auth Status", "Unauth Status", "Time (ms)", "CORS", "Result"],
+        [
+            [
+                r["method"],
+                r["url"],
+                str(r["status_code"]),
+                str(r["unauth_status"]) if r.get("unauth_status") is not None else "-",
+                str(r["elapsed_ms"]),
+                r.get("cors_status", "-"),
+                "PASS" if r.get("all_passed") else "ISSUES",
+            ]
+            for r in reqs
+        ],
+        [0.6, 2.5, 0.7, 0.8, 0.6, 1.1, 0.7],
+    )
+    doc1.add_heading("2. Request Assertions & Response Previews", level=1)
+    preview_rows = []
+    for r in reqs[:40]:
+        assert_str = "; ".join(f"{'PASS' if a['passed'] else 'FAIL'}: {a['name']}" for a in r.get("assertions", []))
+        preview_rows.append([f"{r['method']} {r['name']}", assert_str, (r.get("response_body") or "")[:320]])
+    _add_styled_table(doc1, ["Request", "Security Assertions", "Response Body Preview"], preview_rows, [1.8, 2.2, 3.0])
+
+    out1 = report_dir / "01_Postman_Requests_and_Responses_Report.docx"
+    doc1.save(out1)
+    generated.append(out1.name)
+
+    # 3. API Vulnerabilities & OFFAT Report
+    doc2 = _new_doc(
+        f"OWASP API Vulnerabilities & OFFAT Report — {base_url}",
+        f"Findings: {len(findings)}  |  OFFAT Checks: {len(ap.get('offat_results', []))}  |  Nuclei API: {len(ap.get('nuclei_results', []))}",
+    )
+    doc2.add_heading("1. OWASP API Top 10 Security Findings", level=1)
+    _add_styled_table(
+        doc2,
+        ["Severity", "Category", "Endpoint", "Issue & Remediation"],
+        [
+            [f["severity"], f["category"], f["endpoint"], f"{f['title']}\nEvidence: {f['evidence']}\nFix: {f['remediation']}"]
+            for f in findings
+        ],
+        [0.8, 1.6, 1.8, 2.8],
+    )
+    if ap.get("offat_results"):
+        doc2.add_heading("2. OFFAT OpenAPI Fuzzer Findings", level=1)
+        _add_styled_table(
+            doc2,
+            ["Test", "Method", "Endpoint", "Status", "Result"],
+            [
+                [
+                    str(o.get("test_name") or o.get("test") or "-"),
+                    str(o.get("method") or "-"),
+                    str(o.get("endpoint") or o.get("url") or "-"),
+                    str(o.get("response_status_code") or o.get("status_code") or "-"),
+                    str(o.get("result") if o.get("result") is not None else o.get("success", "-")),
+                ]
+                for o in ap["offat_results"][:150]
+            ],
+            [1.8, 0.7, 2.4, 0.8, 1.3],
+        )
+    if ap.get("nuclei_results"):
+        doc2.add_heading("3. Nuclei API & Spec Exposure Results", level=1)
+        _add_styled_table(
+            doc2,
+            ["Severity", "Template", "Matched URL"],
+            [
+                [
+                    str((n.get("info") or {}).get("severity", "info")).upper(),
+                    str((n.get("info") or {}).get("name") or n.get("template-id", "-")),
+                    str(n.get("matched-at") or n.get("host") or "-"),
+                ]
+                for n in ap["nuclei_results"][:150]
+            ],
+            [0.9, 2.6, 3.5],
+        )
+    out2 = report_dir / "02_API_Vulnerabilities_and_OFFAT_Report.docx"
+    doc2.save(out2)
+    generated.append(out2.name)
+
+    parsed_payload = collect_scan_data(report_dir, base_url)
+    (report_dir / "parsed-summary.json").write_text(json.dumps(parsed_payload, indent=2), encoding="utf-8")
+    return generated
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: python report_builder.py <report_dir> [target_host]")
         sys.exit(1)
     rdir = Path(sys.argv[1])
-    if (rdir / "thickclient-report.json").exists():
+    if (rdir / "api-report.json").exists():
+        files = generate_api_docx(rdir)
+    elif (rdir / "thickclient-report.json").exists():
         files = generate_thickclient_docx(rdir)
     elif (rdir / "mobile-report.json").exists():
         files = generate_mobile_docx(rdir)
