@@ -1,21 +1,35 @@
 # RK-webappscan
 
-Unified **Web UI + PowerShell CLI** security scanning suite for **authorized** web applications (Blackbox & Greybox authenticated), APIs, WordPress sites, domains, and IP addresses—with **automated visual evidence screenshots** and **separate Microsoft Word (`.docx`) reports per tool**.
+Unified **Web UI + PowerShell/Python CLI** security scanning suite for **authorized** targets across three platforms:
+- **Web & API** (Blackbox & Greybox authenticated, WordPress, domains & IPs)
+- **Mobile Apps** (`.apk` / `.aab` / `.ipa` with MobSFScan, APKLeaks, JADX, Androguard & optional MobSF Server / Ostorlab)
+- **Thick-Client Desktop Apps** (`.exe` / `.dll` / `.msi` / `.zip` with Winchecksec, pefile, LIEF, Authenticode & YARA)
+
+All modes include **automated visual evidence screenshots** and **separate Microsoft Word (`.docx`) reports per tool**, plus a built-in **`? Help & Steps`** guide directly inside the Web UI.
 
 ---
 
 ## Screenshots (Web UI Dashboard)
 
-### 1. Launcher, Overview KPIs & Separate Word (`.docx`) Downloads
+### 1. Web & API Launcher, Overview KPIs & Separate Word (`.docx`) Downloads
 ![Web UI Overview and Word Downloads](docs/screenshots/ui-overview.png)
 
-### 2. Greybox Authenticated Scan (Form Login / Cookie / Header) & Live Scan Status
+### 2. Mobile Application Scanner (`.apk` / `.aab` / `.ipa` — MobSFScan, APKLeaks, JADX & Ostorlab)
+![Mobile Application Scanner UI](docs/screenshots/ui-mobile-mode.png)
+
+### 3. Thick-Client Security Scanner (`.exe` / `.dll` / `.msi` / `.zip` — Winchecksec, pefile, LIEF & YARA)
+![Thick Client Security Scanner UI](docs/screenshots/ui-thickclient-mode.png)
+
+### 4. Built-in UI Help & Step-by-Step Guide (Web, Mobile, Thick Client & CLI)
+![Built-in UI Help and Step-by-Step Guide](docs/screenshots/ui-help-guide.png)
+
+### 5. Greybox Authenticated Scan (Form Login / Cookie / Header) & Live Scan Status
 ![Greybox Auth and Live Scan Status](docs/screenshots/ui-greybox-live.png)
 
-### 3. Per-Tool Analysis: SSL/TLS Certificates & Cipher Suites
+### 6. Per-Tool Analysis: SSL/TLS Certificates & Cipher Suites
 ![SSL/TLS and Ciphers Tab](docs/screenshots/ui-ssl-ciphers.png)
 
-### 4. Automated Visual Evidence (Screenshots Tab & Embedded in `.docx`)
+### 7. Automated Visual Evidence (Screenshots Tab & Embedded in `.docx`)
 ![Screenshots Tab](docs/screenshots/ui-screenshots-tab.png)
 
 ---
@@ -33,7 +47,9 @@ Unified **Web UI + PowerShell CLI** security scanning suite for **authorized** w
 | **Wapiti3** | Automated web vulnerability scanner (XSS, SQLi, Command Injection, LFI, SSRF, XXE, CRLF, CSP, cookie flags, HTTP headers) |
 | **Burp Suite Integration** | Optional `-BurpProxy` traffic forwarding to populate Burp's Site Map + `-BurpReportFile` XML importer into the UI & Word reports |
 | **OWASP OFFAT & Nikto** | OpenAPI security fuzzing (when an OpenAPI spec is given) + optional Nikto scan (when installed) |
-| **`Launch_Security_UI.bat` / `ui/`** | Double-click local FastAPI Web Dashboard (`http://127.0.0.1:8787`) |
+| **Mobile Scanner (`modules/mobile_scanner.py`)** | Zero-Docker `.apk`/`.aab`/`.ipa` static audit: Androguard / `Info.plist`, **JADX** decompiler, **MobSFScan (SAST)**, **APKLeaks**, plus optional **Official MobSF Server** (`MobSF_Official_Report.pdf`) & **Ostorlab** |
+| **Thick-Client Scanner (`modules/thickclient_scanner.py`)** | Defensive `.exe`/`.dll`/`.msi`/`.zip` audit: **Winchecksec** + **pefile** + **LIEF** (ASLR/DEP/CFG/SafeSEH), **Authenticode** (`signify`), entropy/PDB/DLL imports, **YARA**, `.config` checks & masked secrets/URLs |
+| **`Launch_Security_UI.bat` / `ui/`** | Double-click local FastAPI Web Dashboard (`http://127.0.0.1:8787`) with built-in **`? Help & Steps`** guide |
 | **`run-scan.ps1`** | Unified PowerShell CLI orchestrator |
 | **`report_builder.py`** | Builds separate formatted Word (`.docx`) reports with embedded screenshots |
 | **`install.ps1`** | One-command Windows installer for a fresh PC |
@@ -114,30 +130,36 @@ Open a new PowerShell window inside the repository folder:
 
 # 8. Scan an Android (.apk/.aab) or iOS (.ipa) mobile app via CLI
 python .\modules\mobile_scanner.py --file "C:\path\to\app.apk" --report-dir ".\reports\mobile_app"
+
+# 9. Scan a Windows Thick-Client (.exe, .dll, .msi, or .zip) via CLI
+python .\modules\thickclient_scanner.py --file "C:\path\to\App.exe" --report-dir ".\reports\thick_app"
 ```
 
 ---
 
 ## Mobile Application Security Scanning (`.apk` / `.aab` / `.ipa`)
 
-In the Web UI, switch the top mode button to **`Mobile App Scan (.apk / .ipa)`** and upload your app binary:
-* **Built-in Local Pipeline (Zero Docker Required):**
-  * **Android (`.apk` / `.aab`):** Androguard (Manifest flags, signing certs, permissions, exported components) + **JADX** decompiler + **MobSFScan** (MobSF's official SAST rules) + **APKLeaks** (secrets, tokens, API endpoints) + deep code/URL audit.
-  * **iOS (`.ipa`):** `Info.plist` / App Transport Security (`NSAllowsArbitraryLoads`) / URL Schemes / Provisioning (`get-task-allow`) + **MobSFScan (iOS)** + Mach-O binary strings secret & API extraction.
-* **Optional Official MobSF Server & Ostorlab:**
-  * Enter a running **MobSF Server URL + API Key** (e.g., `http://127.0.0.1:8000`) to also upload, scan, and download the official **`MobSF_Official_Report.pdf`** + JSON.
-  * Enter an **Ostorlab Cloud API Key** (or run with Docker) to trigger **Ostorlab (`oxo`)** scans.
-* **Generated Mobile Reports:** `00_Mobile_MobSF_Report.docx`, `01_MobSFScan_Code_SAST_Report.docx`, `02_APKLeaks_Secrets_Endpoints_Report.docx` (+ `MobSF_Official_Report.pdf` when connected to MobSF Server).
+1. Open **`http://127.0.0.1:8787`**, switch the top-left mode pill to **`Mobile (.apk/.ipa)`**, and upload your binary.
+2. **Built-in Local Pipeline (Zero Docker Required):**
+   * **Android (`.apk` / `.aab`):** Androguard (Manifest flags, signing certs, permissions, exported components) + **JADX** decompiler + **MobSFScan** (MobSF's official SAST rules) + **APKLeaks** (secrets, tokens, API endpoints) + deep code/URL audit.
+   * **iOS (`.ipa`):** `Info.plist` / App Transport Security (`NSAllowsArbitraryLoads`) / URL Schemes / Provisioning (`get-task-allow`) + **MobSFScan (iOS)** + Mach-O binary strings secret & API extraction.
+3. **Optional Official MobSF Server & Ostorlab:**
+   * Enter a running **MobSF Server URL + API Key** (e.g., `http://127.0.0.1:8000`) to also upload, scan, and download the official **`MobSF_Official_Report.pdf`** + JSON.
+   * Enter an **Ostorlab Cloud API Key** (or run with Docker) to trigger **Ostorlab (`oxo`)** scans.
+4. Click **Start Scan**, inspect tabs (`Mobile Overview & MobSF Reports`, `Manifest / Plist & Permissions`, `MobSFScan Code SAST`, `APKLeaks Secrets & APIs`, `MobSF Server & Ostorlab`), and download `.docx`/`.pdf` reports:
+   * `00_Mobile_MobSF_Report.docx`, `01_MobSFScan_Code_SAST_Report.docx`, `02_APKLeaks_Secrets_Endpoints_Report.docx` (+ `MobSF_Official_Report.pdf` when connected to MobSF Server).
 
 ---
 
 ## Thick-Client Security Scanning (`.exe` / `.dll` / `.msi` / `.zip`)
 
-In the Web UI, switch the top mode button to **`Thick Client (.exe/.zip)`** and upload a Windows executable, DLL, installer, or zipped desktop app package:
-* **Binary Hardening & Compiler Mitigations:** **winchecksec** + **pefile** + **LIEF** inspect **ASLR**, **High-Entropy VA**, **DEP/NX**, **CFG**, **SafeSEH**, **RFG**, **GS**, **Authenticode** signatures (via `signify` & PowerShell), PDB path leaks, and RWX/high-entropy sections.
-* **DLL & API Import Audit:** Lists imported Windows DLLs, flags legacy unsafe C APIs, and checks missing security mitigations across bundled binaries.
-* **Configuration, YARA & Secrets Audit:** Scans `.config`, `.json`, `.xml`, Electron/binary strings, and **YARA** rules for `debug="true"`, `customErrors mode="Off"`, masked hardcoded secrets/DB strings, and cleartext `http://` vs `https://` backend endpoints, plus generates a hardening summary screenshot (`01_thickclient_hardening.png`).
-* **Generated Thick-Client Reports:** `00_ThickClient_Security_Report.docx`, `01_ThickClient_Hardening_and_DLL_Report.docx`, `02_ThickClient_Secrets_Config_Endpoints_Report.docx`.
+1. Switch the top-left mode pill to **`Thick Client (.exe/.zip)`** and upload a Windows executable, DLL, installer, or zipped desktop app package (including `.config` / `.json` files).
+2. **Automated Defensive Binary & Configuration Checks:**
+   * **Binary Hardening & Compiler Mitigations:** **winchecksec** + **pefile** + **LIEF** inspect **ASLR**, **High-Entropy VA**, **DEP/NX**, **CFG**, **SafeSEH**, **RFG**, **GS**, **Authenticode** signatures (via `signify` & PowerShell), PDB path leaks, and RWX/high-entropy sections.
+   * **DLL & API Import Audit:** Lists imported Windows DLLs, flags legacy unsafe C APIs, and checks missing security mitigations across bundled binaries.
+   * **Configuration, YARA & Secrets Audit:** Scans `.config`, `.json`, `.xml`, Electron/binary strings, and **YARA** rules for `debug="true"`, `customErrors mode="Off"`, masked hardcoded secrets/DB strings, and cleartext `http://` vs `https://` backend endpoints, plus generates a hardening summary screenshot (`01_thickclient_hardening.png`).
+3. Click **Start Scan**, inspect tabs (`Thick-Client Overview & Word (.docx)`, `Binary Hardening & Signature`, `DLLs, Sections & Entropy`, `Secrets, Configs & Backend URLs`, `Screenshots`), and download the 3 Word reports:
+   * `00_ThickClient_Security_Report.docx`, `01_ThickClient_Hardening_and_DLL_Report.docx`, `02_ThickClient_Secrets_Config_Endpoints_Report.docx`.
 
 ---
 
@@ -156,6 +178,16 @@ Every scan creates a timestamped folder under `reports\<timestamp>_<target>\` co
 * `08_OFFAT_API_Report.docx` — OpenAPI test results *(when `-OpenApiFile` is provided)*
 * `09_Wapiti_Report.docx` — Wapiti findings *(when Wapiti runs and finds issues)*
 * `10_Burp_Suite_Report.docx` — imported Burp Suite issues *(when `-BurpReportFile` is provided)*
+
+**Mobile App Scan Reports (`.apk` / `.aab` / `.ipa`):**
+* `00_Mobile_MobSF_Report.docx` — app metadata, manifest/Info.plist checks, permissions, certificates, and summary
+* `01_MobSFScan_Code_SAST_Report.docx` — MobSFScan SAST rules & code findings
+* `02_APKLeaks_Secrets_Endpoints_Report.docx` — masked secrets & extracted API endpoints *(plus `MobSF_Official_Report.pdf` if MobSF Server is configured)*
+
+**Thick-Client Scan Reports (`.exe` / `.dll` / `.msi` / `.zip`):**
+* `00_ThickClient_Security_Report.docx` — overall PE hardening score, Authenticode signature, YARA hits & embedded `01_thickclient_hardening.png` screenshot
+* `01_ThickClient_Hardening_and_DLL_Report.docx` — ASLR/DEP/CFG/SafeSEH mitigations, sections/entropy, imported DLLs & legacy unsafe APIs
+* `02_ThickClient_Secrets_Config_Endpoints_Report.docx` — insecure `.config` flags, masked hardcoded secrets/DB strings & cleartext HTTP vs HTTPS endpoints
 
 *(Scan outputs in `reports/` are excluded by `.gitignore` so private findings are never committed to GitHub.)*
 
