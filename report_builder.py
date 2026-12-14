@@ -9,9 +9,12 @@ and embeds PNG screenshots into separate per-tool .docx reports.
 
 from __future__ import annotations
 
+import html
 import json
 import re
+import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -1125,9 +1128,140 @@ def generate_mobile_docx(report_dir: Path) -> list[str]:
     sec_doc.save(out2)
     generated.append(out2.name)
 
+    pdf_name = _generate_mobile_mobsf_pdf(report_dir, mob)
+    if pdf_name:
+        generated.append(pdf_name)
+
     parsed_payload = collect_scan_data(report_dir, pkg)
     (report_dir / "parsed-summary.json").write_text(json.dumps(parsed_payload, indent=2), encoding="utf-8")
     return generated
+
+
+def _generate_mobile_mobsf_pdf(report_dir: Path, mob: dict[str, Any]) -> str | None:
+    """Renders a clean print-ready MobSF-style PDF report via Chrome/Edge headless --print-to-pdf."""
+    browser_exe = ""
+    for p in (
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    ):
+        if Path(p).exists():
+            browser_exe = p
+            break
+    if not browser_exe:
+        return None
+
+    info = mob.get("app_info") or {}
+    app_name = str(info.get("app_name") or info.get("file_name") or "Mobile App")
+    pkg = str(info.get("package") or "-")
+    score = int(mob.get("security_score", 0) or 0)
+    score_color = "#16a34a" if score >= 75 else ("#d97706" if score >= 50 else "#dc2626")
+
+    def _sev_pill(sev: Any) -> str:
+        s = str(sev or "INFO").upper()
+        bg = "#fee2e2;color:#991b1b" if ("CRIT" in s or "HIGH" in s) else ("#fef3c7;color:#92400e" if "MED" in s else "#dbeafe;color:#1e40af")
+        return f"<span style='display:inline-block;padding:2px 7px;border-radius:4px;font-size:10px;font-weight:700;background:{bg}'>{html.escape(s)}</span>"
+
+    mf_rows = "".join(
+        f"<tr><td>{_sev_pill(f.get('severity'))}</td><td><strong>{html.escape(str(f.get('title','-')))}</strong></td><td>{html.escape(str(f.get('detail','-')))}</td></tr>"
+        for f in mob.get("manifest_findings", [])
+    ) or "<tr><td colspan='3'>No manifest / Info.plist configuration issues flagged.</td></tr>"
+
+    perm_rows = "".join(
+        f"<tr><td>{_sev_pill(p.get('level'))}</td><td><code>{html.escape(str(p.get('permission','-')))}</code></td></tr>"
+        for p in mob.get("permissions", [])
+    ) or "<tr><td colspan='2'>No permissions recorded.</td></tr>"
+
+    sast_rows = "".join(
+        f"<tr><td>{_sev_pill(f.get('severity'))}</td><td><strong>{html.escape(str(f.get('rule','-')))}</strong><br><small>{html.escape(str(f.get('masvs','')))} {html.escape(str(f.get('cwe','')))}</small></td><td>{html.escape(str(f.get('description','-')))}</td><td>{html.escape(str(f.get('occurrences',1)))}</td><td><code>{html.escape(str(f.get('locations','-')))}</code></td></tr>"
+        for f in mob.get("mobsfscan_findings", [])
+    ) or "<tr><td colspan='5'>No MobSFScan SAST findings flagged.</td></tr>"
+
+    sec_rows = "".join(
+        f"<tr><td>{_sev_pill('HIGH')}</td><td>{html.escape(str(s.get('type','-')))}</td><td><code>{html.escape(str(s.get('location','-')))}</code></td><td><code>{html.escape(str(s.get('masked_value','-')))}</code></td></tr>"
+        for s in mob.get("secrets", [])
+    ) or "<tr><td colspan='4'>No hardcoded secrets detected.</td></tr>"
+
+    url_rows = "".join(
+        f"<tr><td>{idx}</td><td><code>{html.escape(str(u))}</code></td></tr>"
+        for idx, u in enumerate(mob.get("urls_endpoints", [])[:120], start=1)
+    ) or "<tr><td colspan='2'>No URLs or API endpoints extracted.</td></tr>"
+
+    ms = mob.get("mobsf_server") or {}
+    ox = mob.get("ostorlab") or {}
+    high_cnt = sum(1 for f in (mob.get("manifest_findings", []) + mob.get("mobsfscan_findings", [])) if str(f.get("severity", "")).upper() in ("CRITICAL", "HIGH"))
+    med_cnt = sum(1 for f in (mob.get("manifest_findings", []) + mob.get("mobsfscan_findings", [])) if str(f.get("severity", "")).upper() == "MEDIUM")
+
+    html_doc = f"""<!DOCTYPE html><html><head><meta charset='utf-8'><style>
+    @page {{ size: A4; margin: 14mm; }}
+    * {{ box-sizing: border-box; }}
+    body {{ font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 0; font-size: 11px; line-height: 1.45; }}
+    .banner {{ background: #0f172a; color: #f8fafc; padding: 16px 18px; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }}
+    .banner h1 {{ margin: 0; font-size: 18px; color: #38bdf8; }}
+    .banner .sub {{ font-size: 11px; color: #cbd5e1; margin-top: 3px; }}
+    .score-box {{ background: {score_color}; color: #fff; padding: 8px 14px; border-radius: 6px; text-align: center; font-weight: 700; min-width: 95px; }}
+    .score-box .num {{ font-size: 20px; display: block; }}
+    .kpis {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 14px; }}
+    .kpi {{ border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px; text-align: center; background: #f8fafc; }}
+    .kpi .v {{ font-size: 16px; font-weight: 700; color: #0284c7; }}
+    .kpi .l {{ font-size: 9.5px; color: #475569; }}
+    h2 {{ font-size: 13px; color: #0f172a; border-bottom: 2px solid #0284c7; padding-bottom: 4px; margin: 14px 0 8px; page-break-after: avoid; }}
+    table {{ width: 100%; border-collapse: collapse; margin-bottom: 10px; }}
+    th, td {{ border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; word-break: break-word; font-size: 10.5px; }}
+    th {{ background: #e2e8f0; color: #0f172a; font-weight: 700; }}
+    tr {{ break-inside: avoid; }}
+    code {{ font-family: Consolas, monospace; font-size: 10px; background: #f1f5f9; padding: 1px 3px; border-radius: 3px; }}
+    </style></head><body>
+    <div class='banner'>
+      <div>
+        <h1>TriGuard-Sec Mobile Security Assessment (MobSF PDF Report)</h1>
+        <div class='sub'>App: <strong>{html.escape(app_name)}</strong> &nbsp;|&nbsp; Package: <strong>{html.escape(pkg)}</strong> &nbsp;|&nbsp; Platform: <strong>{html.escape(str(info.get('platform','-')))}</strong></div>
+      </div>
+      <div class='score-box'><span class='num'>{score}/100</span>Security Score</div>
+    </div>
+    <div class='kpis'>
+      <div class='kpi'><div class='v'>{high_cnt}</div><div class='l'>High / Critical</div></div>
+      <div class='kpi'><div class='v'>{med_cnt}</div><div class='l'>Medium Risk</div></div>
+      <div class='kpi'><div class='v'>{len(mob.get('manifest_findings', []))}</div><div class='l'>Manifest / Plist</div></div>
+      <div class='kpi'><div class='v'>{len(mob.get('mobsfscan_findings', []))}</div><div class='l'>MobSFScan SAST</div></div>
+      <div class='kpi'><div class='v'>{len(mob.get('secrets', []))}</div><div class='l'>Secrets Found</div></div>
+      <div class='kpi'><div class='v'>{len(mob.get('urls_endpoints', []))}</div><div class='l'>Extracted URLs</div></div>
+    </div>
+    <h2>1. Application &amp; File Information</h2>
+    <table><tbody>
+      <tr><th>App Name</th><td>{html.escape(app_name)}</td><th>Package / Bundle ID</th><td>{html.escape(pkg)}</td></tr>
+      <tr><th>Platform</th><td>{html.escape(str(info.get('platform','-')))}</td><th>Version / Build</th><td>{html.escape(str(info.get('version_name','-')))} ({html.escape(str(info.get('version_code','-')))})</td></tr>
+      <tr><th>Min / Target SDK</th><td>{html.escape(str(info.get('min_sdk','-')))} / {html.escape(str(info.get('target_sdk','-')))}</td><th>File Name</th><td>{html.escape(str(info.get('file_name','-')))}</td></tr>
+      <tr><th>MD5</th><td><code>{html.escape(str(info.get('md5','-')))}</code></td><th>SHA-256</th><td><code>{html.escape(str(info.get('sha256','-')))}</code></td></tr>
+      <tr><th>MobSF Server</th><td>{html.escape(str(ms.get('status','-')))}</td><th>Ostorlab CLI</th><td>{html.escape(str(ox.get('status','-')))}</td></tr>
+    </tbody></table>
+    <h2>2. Manifest / Info.plist &amp; App Transport Security Findings</h2>
+    <table><thead><tr><th>Severity</th><th>Finding</th><th>Detail</th></tr></thead><tbody>{mf_rows}</tbody></table>
+    <h2>3. App Permissions</h2>
+    <table><thead><tr><th>Risk Level</th><th>Permission</th></tr></thead><tbody>{perm_rows}</tbody></table>
+    <h2>4. MobSFScan Code SAST Analysis</h2>
+    <table><thead><tr><th>Severity</th><th>Rule / MASVS</th><th>Description</th><th>Count</th><th>Sample Locations</th></tr></thead><tbody>{sast_rows}</tbody></table>
+    <h2>5. Hardcoded Secrets &amp; Tokens (Masked)</h2>
+    <table><thead><tr><th>Severity</th><th>Type</th><th>File</th><th>Masked Value</th></tr></thead><tbody>{sec_rows}</tbody></table>
+    <h2>6. Extracted URLs &amp; Mobile API Endpoints</h2>
+    <table><thead><tr><th>#</th><th>Endpoint URL</th></tr></thead><tbody>{url_rows}</tbody></table>
+    </body></html>"""
+
+    out_pdf = report_dir / "MobSF_Report.pdf"
+    with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
+        tf.write(html_doc)
+        tmp_html = Path(tf.name)
+    try:
+        subprocess.run(
+            [browser_exe, "--headless=new", "--disable-gpu", "--no-sandbox", "--no-pdf-header-footer", f"--print-to-pdf={out_pdf}", tmp_html.as_uri()],
+            capture_output=True, timeout=30, check=False,
+        )
+        if out_pdf.exists() and out_pdf.stat().st_size > 1000:
+            return out_pdf.name
+    except Exception:
+        pass
+    finally:
+        tmp_html.unlink(missing_ok=True)
+    return None
 
 
 def generate_thickclient_docx(report_dir: Path) -> list[str]:

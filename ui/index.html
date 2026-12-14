@@ -1264,16 +1264,20 @@ function renderTab() {
     const m = d.mobile || {};
     const ms = m.mobsf_server || {};
     const ox = m.ostorlab || {};
+    const pdfLinks = (d.pdf_files || []).map(f =>
+      `<a class="pill active" style="text-decoration:none;margin-right:6px;" href="/api/scans/${encodeURIComponent(currentScanId)}/download/${encodeURIComponent(f)}">Download ${esc(f)}</a>`
+    ).join("") || "Not generated yet";
     container.innerHTML = `
-      <h3>Official MobSF Server Integration</h3>
+      <h3>MobSF PDF &amp; Official Server Integration</h3>
       <table><tbody>
-        <tr><th>Status</th><td>${esc(ms.status || '-')}</td></tr>
+        <tr><th>Built-in / Server Status</th><td>${esc(ms.status || '-')}</td></tr>
         <tr><th>App Hash</th><td><code>${esc(ms.hash || '-')}</code></td></tr>
-        <tr><th>MobSF PDF Report</th><td>${ms.pdf_saved ? 'Saved (download on Mobile Overview tab)' : 'Not downloaded'}</td></tr>
+        <tr><th>MobSF PDF Reports</th><td>${pdfLinks}</td></tr>
       </tbody></table>
       <h3 style="margin-top:18px;">Ostorlab CLI Integration</h3>
       <table><tbody>
         <tr><th>Status</th><td>${esc(ox.status || '-')}</td></tr>
+        <tr><th>How to Enable Ostorlab</th><td>${ox.enabled ? 'Enabled' : 'Install &amp; start <strong>Docker Desktop</strong> on Windows OR paste a free/cloud <strong>Ostorlab Cloud API Key</strong> in the left sidebar before scanning.'}</td></tr>
       </tbody></table>
       ${ox.output_excerpt ? `<div class="log-box" style="height:260px;">${esc(ox.output_excerpt)}</div>` : ""}
     `;
