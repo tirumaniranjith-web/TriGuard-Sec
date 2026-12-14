@@ -588,6 +588,60 @@ def _discover_api_specs(base_url: str, headers: dict[str, str]) -> tuple[list[di
     return discovered_urls, spec_requests, spec_findings
 
 
+def _audit_graphql(base_url: str, headers: dict[str, str], discovered_specs: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    gql_urls: list[str] = []
+    for sp in discovered_specs:
+        if "graphql" in sp.get("path", "").lower():
+            gql_urls.append(sp["url"])
+    if base_url:
+        root = f"{urlparse(base_url).scheme}://{urlparse(base_url).netloc}"
+        for p in ("/graphql", "/api/graphql"):
+            u = root + p
+            if u not in gql_urls:
+                gql_urls.append(u)
+
+    intro_payload = json.dumps({"query": "{__schema{queryType{name} mutationType{name} types{name kind}}}"})
+    gql_hdrs = {**headers, "Content-Type": "application/json"}
+    findings: list[dict[str, Any]] = []
+    for u in gql_urls[:3]:
+        res = execute_single_request("POST", u, gql_hdrs, intro_payload, timeout=8.0)
+        pj = res.get("parsed_json")
+        if res["status_code"] == 200 and isinstance(pj, dict) and isinstance((pj.get("data") or {}).get("__schema"), dict):
+            schema = pj["data"]["__schema"]
+            type_names = [t.get("name", "") for t in (schema.get("types") or []) if not str(t.get("name", "")).startswith("__")]
+            findings.append({
+                "severity": "MEDIUM",
+                "category": "API8 / GraphQL Security (Introspection Enabled)",
+                "endpoint": f"POST {u}",
+                "title": f"GraphQL Introspection enabled ({len(type_names)} schema types exposed)",
+                "evidence": f"QueryRoot={((schema.get('queryType') or {}).get('name'))}, MutationRoot={((schema.get('mutationType') or {}).get('name'))}, Types={', '.join(type_names[:10])}",
+                "remediation": "Disable GraphQL introspection in production environments and enforce query depth/complexity limits.",
+            })
+            return {"endpoint": u, "introspection_enabled": True, "types_count": len(type_names), "sample_types": type_names[:25]}, findings
+    return None, []
+
+
+def _run_schemathesis(openapi_file: Path | None, base_url: str, out_dir: Path, auth_headers: dict[str, str]) -> list[dict[str, Any]]:
+    if not openapi_file or not openapi_file.exists():
+        return []
+    rep_json = out_dir / "schemathesis-report.json"
+    cmd = ["schemathesis", "run", str(openapi_file), "--max-time", "25", "--report", "json", "--report-json-path", str(rep_json)]
+    if base_url:
+        cmd.extend(["--url", base_url])
+    for k in ("Authorization", "Cookie", "X-API-Key"):
+        if auth_headers.get(k):
+            cmd.extend(["-H", f"{k}: {auth_headers[k]}"])
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=45, check=False)
+        if rep_json.exists():
+            raw = json.loads(rep_json.read_text(encoding="utf-8", errors="replace"))
+            cases = raw if isinstance(raw, list) else (raw.get("results") or raw.get("checks") or [])
+            return cases[:150] if isinstance(cases, list) else [{"summary": str(raw)[:400]}]
+    except Exception:
+        pass
+    return []
+
+
 def _run_offat(openapi_file: Path, out_dir: Path, auth_headers: dict[str, str]) -> list[dict[str, Any]]:
     if not openapi_file.exists():
         return []
@@ -711,6 +765,7 @@ def run_api_scan(
     basic_pass: str = "",
     custom_headers: dict[str, str] | None = None,
     env_vars: dict[str, str] | None = None,
+    secondary_auth_header: str = "",
 ) -> dict[str, Any]:
     report_dir.mkdir(parents=True, exist_ok=True)
     print(f"[1/5] Preparing Postman & API Security workspace in {report_dir}...")
@@ -829,8 +884,31 @@ def run_api_scan(
         executed_requests.append(rec)
         all_findings.extend(f_list)
 
-    # Optional OFFAT & Nuclei API scans
+    # Optional OFFAT, Schemathesis, GraphQL & Nuclei API scans + Cross-User IDOR
     offat_results = _run_offat(openapi_file, report_dir, headers) if openapi_file else []
+    schemathesis_results = _run_schemathesis(openapi_file, base_url, report_dir, headers) if openapi_file else []
+    graphql_audit, gql_findings = _audit_graphql(base_url, headers, discovered_specs)
+    all_findings.extend(gql_findings)
+
+    idor_findings: list[dict[str, Any]] = []
+    if secondary_auth_header and ":" in secondary_auth_header:
+        sk, sv = secondary_auth_header.split(":", 1)
+        sec_hdrs = {**headers, sk.strip(): sv.strip()}
+        for rec in executed_requests[:20]:
+            if rec["method"] == "GET" and rec["status_code"] == 200 and re.search(r"/(\d+|users|orders|invoices|profile|account)", rec["url"], re.I):
+                b_res = execute_single_request("GET", rec["url"], sec_hdrs, timeout=8.0)
+                if b_res["status_code"] == 200 and b_res["raw_text"] and re.sub(r"\s+", "", b_res["raw_text"])[:500] == re.sub(r"\s+", "", rec["response_body"])[:500]:
+                    f_item = {
+                        "severity": "HIGH",
+                        "category": "API1 Broken Object Level Authorization (IDOR)",
+                        "endpoint": f"GET {rec['url']}",
+                        "title": "Cross-User IDOR: Secondary User (User B) retrieved identical resource as Primary User (User A)",
+                        "evidence": f"User A={rec['status_code']}, User B={b_res['status_code']}",
+                        "remediation": "Verify object ownership against the authenticated user principal before returning records.",
+                    }
+                    idor_findings.append(f_item)
+                    all_findings.append(f_item)
+
     nuclei_results = _run_nuclei_api(base_url, report_dir) if base_url else []
 
     # Calculate API Security Score
@@ -857,7 +935,10 @@ def run_api_scan(
         "findings": all_findings,
         "jwt_audit": jwt_audit,
         "discovered_specs": discovered_specs,
+        "graphql_audit": graphql_audit,
+        "idor_findings": idor_findings,
         "offat_results": offat_results,
+        "schemathesis_results": schemathesis_results,
         "nuclei_results": nuclei_results,
         "screenshots": [],
     }
@@ -909,6 +990,7 @@ if __name__ == "__main__":
     auth_value = os.environ.get("TRIGUARD_API_AUTH_VALUE", args.auth_value)
     basic_user = os.environ.get("TRIGUARD_API_BASIC_USER", "")
     basic_pass = os.environ.get("TRIGUARD_API_BASIC_PASS", "")
+    secondary_auth = os.environ.get("TRIGUARD_API_SECONDARY_AUTH", "")
 
     run_api_scan(
         report_dir=Path(args.report_dir),
@@ -922,4 +1004,5 @@ if __name__ == "__main__":
         basic_pass=basic_pass,
         custom_headers=cfg.get("headers") or {},
         env_vars=cfg.get("variables") or {},
+        secondary_auth_header=secondary_auth,
     )

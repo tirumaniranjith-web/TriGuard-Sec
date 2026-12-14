@@ -17,9 +17,13 @@ param(
     [Alias("TargetUrl")]
     [string]$Target,
 
-    [string]$Tools = "nmap,ffuf,katana,webaudit,nuclei,zap,wapiti,nikto,offat",
+    [string]$Tools = "nmap,ffuf,katana,webaudit,nuclei,zap,wapiti,dalfox,arjun,gitleaks,trivy,semgrep,nikto,offat",
 
     [string]$OpenApiFile = "",
+
+    [string]$SourceDir = "",
+
+    [string]$SecondaryAuthHeader = "",
 
     [string]$BurpProxy = "",
 
@@ -84,7 +88,16 @@ $toolsDir = "$env:LOCALAPPDATA\Programs\SecurityTools"
 $katana   = Join-Path $toolsDir "katana.exe"
 $nuclei   = Join-Path $toolsDir "nuclei.exe"
 $ffuf     = Join-Path $toolsDir "ffuf.exe"
+$dalfox   = Join-Path $toolsDir "dalfox.exe"
+$gitleaks = Join-Path $toolsDir "gitleaks.exe"
+$trivy    = Join-Path $toolsDir "trivy.exe"
 $zapCli   = Join-Path $toolsDir "zap-cli.cmd"
+
+$arjunCmd   = Get-Command arjun -ErrorAction SilentlyContinue
+$arjun      = if ($arjunCmd) { $arjunCmd.Source } elseif (Test-Path "$env:APPDATA\Python\Python314\Scripts\arjun.exe") { "$env:APPDATA\Python\Python314\Scripts\arjun.exe" } else { "" }
+
+$semgrepCmd = Get-Command semgrep -ErrorAction SilentlyContinue
+$semgrep    = if ($semgrepCmd) { $semgrepCmd.Source } elseif (Test-Path "$env:APPDATA\Python\Python314\Scripts\semgrep.exe") { "$env:APPDATA\Python\Python314\Scripts\semgrep.exe" } else { "" }
 
 $offatCmd = Get-Command offat -ErrorAction SilentlyContinue
 $offat    = if ($offatCmd) { $offatCmd.Source } else { "$env:APPDATA\Python\Python314\Scripts\offat.exe" }
@@ -720,6 +733,113 @@ if ((Use-Tool "offat") -and $OpenApiFile -and (Test-Path $OpenApiFile) -and (Tes
     & $offat @offatJsonArgs
 } else {
     Write-Host "`n[8/8] Skipping OFFAT." -ForegroundColor DarkGray
+}
+
+# ==============================================================================
+# 8b. ARJUN (Hidden Parameter Discovery)
+# ==============================================================================
+if ((Use-Tool "arjun") -and $baseUrl -and $arjun) {
+    Write-Host "`n[8b] Running Arjun Hidden Parameter Discovery..." -ForegroundColor Yellow
+    $arjunJson = Join-Path $reportDir "arjun-report.json"
+    $arjunArgs = @("-u", $baseUrl, "-oJ", $arjunJson, "--stable", "-q")
+    if ($activeAuthHeaders.Count -gt 0) {
+        $arjunArgs += @("--headers", ($activeAuthHeaders -join "`n"))
+    }
+    & $arjun @arjunArgs 2>$null
+    Update-LiveReports
+}
+
+# ==============================================================================
+# 8c. DALFOX (Dedicated XSS Detection — Active Only)
+# ==============================================================================
+if ((Use-Tool "dalfox") -and (-not $PassiveOnly) -and $baseUrl -and (Test-Path $dalfox)) {
+    Write-Host "`n[8c] Running Dalfox XSS Scanner..." -ForegroundColor Yellow
+    $dalfoxUrls = New-Object System.Collections.Generic.List[string]
+    if (Test-Path $nucleiTargetsFile) {
+        Get-Content $nucleiTargetsFile | Where-Object { $_ -match '\?' } | Select-Object -First 25 | ForEach-Object { $dalfoxUrls.Add($_) }
+    }
+    if (-not $dalfoxUrls.Contains($baseUrl)) { $dalfoxUrls.Insert(0, $baseUrl) }
+    $dalfoxInput = Join-Path $reportDir "dalfox-targets.txt"
+    $dalfoxOut   = Join-Path $reportDir "dalfox-report.json"
+    $dalfoxUrls | Set-Content $dalfoxInput -Encoding UTF8
+    $dalfoxArgs = @("file", $dalfoxInput, "--format", "json", "--output", $dalfoxOut, "--silence")
+    foreach ($ah in $activeAuthHeaders) { $dalfoxArgs += @("-H", $ah) }
+    if ($BurpProxy) { $dalfoxArgs += @("--proxy", $BurpProxy) }
+    & $dalfox @dalfoxArgs 2>$null
+    Update-LiveReports
+}
+
+# ==============================================================================
+# 8d. GITLEAKS + SEMGREP (SAST) + TRIVY (SCA/CVE)
+# ==============================================================================
+$jsBundlesDir = Join-Path $reportDir "js_bundles"
+if ((Use-Tool "gitleaks") -and (Test-Path $gitleaks)) {
+    $glTarget = if ($SourceDir -and (Test-Path $SourceDir)) { $SourceDir } elseif (Test-Path $jsBundlesDir) { $jsBundlesDir } else { "" }
+    if ($glTarget) {
+        Write-Host "`n[8d] Running Gitleaks Secret Detection on $glTarget..." -ForegroundColor Yellow
+        $glOut = Join-Path $reportDir "gitleaks-report.json"
+        & $gitleaks dir $glTarget --no-banner --report-format json --report-path $glOut --exit-code 0 2>$null
+    }
+}
+
+if ($SourceDir -and (Test-Path $SourceDir)) {
+    if ((Use-Tool "semgrep") -and $semgrep) {
+        Write-Host "`n[8e] Running Semgrep SAST on $SourceDir..." -ForegroundColor Yellow
+        $sgOut = Join-Path $reportDir "semgrep-report.json"
+        & $semgrep --config auto --json --quiet --output $sgOut $SourceDir 2>$null
+    }
+    if ((Use-Tool "trivy") -and (Test-Path $trivy)) {
+        Write-Host "`n[8f] Running Trivy Dependency/CVE Scan on $SourceDir..." -ForegroundColor Yellow
+        $tvOut = Join-Path $reportDir "trivy-report.json"
+        & $trivy fs $SourceDir --format json --quiet --output $tvOut 2>$null
+    }
+}
+
+# ==============================================================================
+# 8g. AUTHORIZED CROSS-USER IDOR DIFFERENTIAL CHECK (User A vs User B)
+# ==============================================================================
+if ($SecondaryAuthHeader -and $baseUrl) {
+    Write-Host "`n[8g] Running Authorized Cross-User IDOR Differential Check..." -ForegroundColor Yellow
+    $idorOut = Join-Path $reportDir "idor-report.json"
+    $env:TRIGUARD_AUTH_A = ($activeAuthHeaders -join "`n")
+    $env:TRIGUARD_AUTH_B = $SecondaryAuthHeader
+    & python -c @"
+import json, os, re
+from pathlib import Path
+import httpx
+
+rdir = Path(r'$reportDir')
+urls = []
+for f in (rdir / 'all-urls.txt', rdir / 'nuclei-targets.txt'):
+    if f.exists():
+        for ln in f.read_text(encoding='utf-8', errors='replace').splitlines():
+            u = ln.strip()
+            if u.startswith('http') and re.search(r'/(\d+|users|orders|invoices|profile|account)', u, re.I):
+                if u not in urls: urls.append(u)
+urls = urls[:20]
+def parse_hdrs(raw):
+    out = {}
+    for line in (raw or '').splitlines():
+        if ':' in line:
+            k, v = line.split(':', 1)
+            out[k.strip()] = v.strip()
+    return out
+h_a = parse_hdrs(os.environ.get('TRIGUARD_AUTH_A', ''))
+h_b = parse_hdrs(os.environ.get('TRIGUARD_AUTH_B', ''))
+findings = []
+with httpx.Client(verify=False, timeout=8.0) as cl:
+    for u in urls:
+        try:
+            ra = cl.get(u, headers=h_a)
+            rb = cl.get(u, headers=h_b)
+            if ra.status_code == 200 and rb.status_code == 200 and len(rb.text) > 20 and ra.text == rb.text:
+                findings.append({'severity': 'HIGH', 'url': u, 'status_a': ra.status_code, 'status_b': rb.status_code, 'detail': f'User B received identical HTTP 200 payload ({len(rb.text)} bytes) as User A'})
+        except Exception:
+            pass
+(rdir / 'idor-report.json').write_text(json.dumps(findings, indent=2), encoding='utf-8')
+"@
+    Remove-Item Env:\TRIGUARD_AUTH_A -ErrorAction SilentlyContinue
+    Remove-Item Env:\TRIGUARD_AUTH_B -ErrorAction SilentlyContinue
 }
 
 # ==============================================================================

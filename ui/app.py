@@ -51,10 +51,12 @@ _active_scan: dict[str, Any] = {
 
 class ScanRequest(BaseModel):
     target: str
-    tools: list[str] = ["nmap", "ffuf", "katana", "webaudit", "nuclei", "zap", "wapiti", "nikto", "offat"]
+    tools: list[str] = ["nmap", "ffuf", "katana", "webaudit", "nuclei", "zap", "wapiti", "dalfox", "arjun", "gitleaks", "trivy", "semgrep", "nikto", "offat"]
     passive_only: bool = True
     full_ports: bool = False
     open_api_file: str = ""
+    source_dir: str = ""
+    secondary_auth_header: str = ""
     burp_proxy: str = ""
     burp_report_file: str = ""
     burp_api_url: str = ""
@@ -147,6 +149,10 @@ def start_scan(req: ScanRequest) -> dict[str, Any]:
             cmd.append("-FullPorts")
         if req.open_api_file.strip():
             cmd.extend(["-OpenApiFile", req.open_api_file.strip()])
+        if req.source_dir.strip():
+            cmd.extend(["-SourceDir", req.source_dir.strip()])
+        if req.secondary_auth_header.strip():
+            cmd.extend(["-SecondaryAuthHeader", req.secondary_auth_header.strip()])
         if req.burp_proxy.strip():
             cmd.extend(["-BurpProxy", req.burp_proxy.strip()])
         if req.burp_report_file.strip():
@@ -303,6 +309,7 @@ async def start_api_postman_scan(
     auth_value: str = Form(""),
     basic_user: str = Form(""),
     basic_pass: str = Form(""),
+    secondary_auth_header: str = Form(""),
     headers_json: str = Form("{}"),
     endpoints_json: str = Form("[]"),
     collection_file: UploadFile | None = File(None),
@@ -372,6 +379,7 @@ async def start_api_postman_scan(
         env["TRIGUARD_API_AUTH_VALUE"] = auth_value
         env["TRIGUARD_API_BASIC_USER"] = basic_user
         env["TRIGUARD_API_BASIC_PASS"] = basic_pass
+        env["TRIGUARD_API_SECONDARY_AUTH"] = secondary_auth_header.strip()
 
         proc = subprocess.Popen(
             cmd,
@@ -708,10 +716,10 @@ def lookup_cve_advisory(cve_id: str) -> dict[str, Any]:
         refs.insert(0, kev["notes"])
 
     remediation_steps = [
-        f"1. Asset & Version Check: Verify whether any host or application in your Software & Versions inventory runs the affected component described above.",
-        f"2. Apply Vendor Patch: {(kev or {}).get('requiredAction') or 'Upgrade to the fixed vendor release referenced in the official advisories below.'}",
-        "3. Validate Remediation Safely: Re-run a passive version/Nuclei/header verification scan after patching to confirm the vulnerable version is no longer exposed.",
-        "4. Defense-in-Depth: Restrict network exposure via firewall/WAF rules, enforce least-privilege access, and monitor logs for anomalous requests.",
+        "Asset & Version Check: Verify whether any host or application in your Software & Versions inventory runs the affected component described above.",
+        f"Apply Vendor Patch: {(kev or {}).get('requiredAction') or 'Upgrade to the fixed vendor release referenced in the official advisories below.'}",
+        "Validate Remediation Safely: Re-run a passive version/Nuclei/header verification scan after patching to confirm the vulnerable version is no longer exposed.",
+        "Defense-in-Depth: Restrict network exposure via firewall/WAF rules, enforce least-privilege access, and monitor logs for anomalous requests.",
     ]
 
     pub_date = (nvd_cve.get("published") or (mitre_cve.get("cveMetadata") or {}).get("datePublished") or "")[:10] or (kev or {}).get("dateAdded", "-")

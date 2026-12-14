@@ -274,6 +274,7 @@ def audit_javascript(
     html_text: str,
     crawled_urls: list[str],
     session: requests.Session,
+    save_dir: Path | None = None,
 ) -> dict[str, Any]:
     js_urls: list[str] = []
     seen_js: set[str] = set()
@@ -298,13 +299,22 @@ def audit_javascript(
     scanned_files: list[str] = []
     seen_secrets: set[tuple[str, str]] = set()
 
-    for js_url in js_urls:
+    for idx, js_url in enumerate(js_urls, start=1):
         try:
             r = session.get(js_url, timeout=12)
             if r.status_code != 200 or len(r.content) > 3_000_000:
                 continue
             text = r.text
             scanned_files.append(js_url)
+            if save_dir is not None and idx <= 30:
+                try:
+                    save_dir.mkdir(parents=True, exist_ok=True)
+                    safe_js = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(urlparse(js_url).path).name or f"bundle_{idx}.js")
+                    if not safe_js.lower().endswith(".js"):
+                        safe_js += ".js"
+                    (save_dir / f"{idx:02d}_{safe_js[:60]}").write_text(text, encoding="utf-8", errors="ignore")
+                except Exception:
+                    pass
 
             # Extract API paths
             for m in API_PATH_RE.finditer(text):
@@ -673,7 +683,7 @@ def run_audit(
         crawled_urls = [u.strip() for u in all_urls_path.read_text(encoding="utf-8", errors="replace").splitlines() if u.strip()]
 
     wp_audit = audit_wordpress(base_url, html_sample, session) if base_url else {"detected": False}
-    js_audit = audit_javascript(base_url, target_host, html_sample, crawled_urls, session) if base_url else {
+    js_audit = audit_javascript(base_url, target_host, html_sample, crawled_urls, session, save_dir=report_dir / "js_bundles") if base_url else {
         "js_files_scanned": [], "secrets": [], "api_endpoints": []
     }
 

@@ -36,6 +36,8 @@ from signify.authenticode import AuthenticodeFile
 BASE_DIR = Path(__file__).resolve().parent.parent
 TOOLS_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "SecurityTools"
 WINCHECKSEC_EXE = TOOLS_DIR / "winchecksec" / "build" / "Release" / "winchecksec.exe"
+CAPA_EXE = TOOLS_DIR / "capa.exe"
+FLOSS_EXE = TOOLS_DIR / "floss.exe"
 
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("AWS Access Key", re.compile(r"\b(AKIA[0-9A-Z]{16})\b")),
@@ -211,6 +213,53 @@ def run_winchecksec(pe_path: Path) -> dict[str, Any]:
     except Exception:
         pass
     return {}
+
+
+def run_capa_and_floss(pe_path: Path) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Runs Mandiant capa (defensive capabilities) and FLOSS (decoded/stack strings)."""
+    caps: list[dict[str, Any]] = []
+    floss_items: list[dict[str, str]] = []
+
+    if CAPA_EXE.exists() and pe_path.exists() and pe_path.stat().st_size <= 10_000_000:
+        try:
+            proc = subprocess.run(
+                [str(CAPA_EXE), "-q", "-j", str(pe_path)],
+                capture_output=True, text=True, timeout=180, check=False,
+            )
+            if proc.stdout and "{" in proc.stdout:
+                data = json.loads(proc.stdout[proc.stdout.find("{"):])
+                for rule_name, rdata in (data.get("rules") or {}).items():
+                    meta = rdata.get("meta") or {}
+                    atk = [f"{a.get('tactic', '')}:{a.get('technique', '')}" for a in (meta.get("attack") or [])]
+                    mbc = [f"{m.get('objective', '')}:{m.get('behavior', '')}" for m in (meta.get("mbc") or [])]
+                    caps.append({
+                        "capability": rule_name,
+                        "namespace": meta.get("namespace", "-"),
+                        "attack": ", ".join(atk[:3]) or "-",
+                        "mbc": ", ".join(mbc[:3]) or "-",
+                        "matches": len(rdata.get("matches") or []),
+                    })
+        except Exception:
+            pass
+
+    if FLOSS_EXE.exists() and pe_path.exists() and pe_path.stat().st_size <= 10_000_000:
+        try:
+            proc = subprocess.run(
+                [str(FLOSS_EXE), "-q", "--only", "stack", "tight", "-n", "6", "-j", str(pe_path)],
+                capture_output=True, text=True, timeout=150, check=False,
+            )
+            if proc.stdout and "{" in proc.stdout:
+                data = json.loads(proc.stdout[proc.stdout.find("{"):])
+                strs = data.get("strings") or {}
+                for stype in ("decoded_strings", "stack_strings", "tight_strings"):
+                    for entry in (strs.get(stype) or [])[:80]:
+                        val = str(entry.get("string", "") if isinstance(entry, dict) else entry).strip()
+                        if len(val) >= 6:
+                            floss_items.append({"kind": stype.replace("_strings", "").upper(), "value": val[:160]})
+        except Exception:
+            pass
+
+    return caps[:120], floss_items[:150]
 
 
 def analyze_pe_binary(pe_path: Path) -> dict[str, Any]:
@@ -574,12 +623,16 @@ def run_thickclient_scan(app_path: Path, report_dir: Path) -> dict[str, Any]:
         "pdb_paths": [],
     }
 
+    capabilities: list[dict[str, Any]] = []
+    floss_strings: list[dict[str, str]] = []
     if primary_pe and primary_pe.exists():
         print(f"[2/4] Auditing PE Hardening & Digital Signature ({primary_pe.name})...", flush=True)
         try:
             pe_res = analyze_pe_binary(primary_pe)
         except Exception as e:
             pe_res["findings"].append({"severity": "INFO", "title": "PE Parse Note", "detail": str(e)})
+        print(f"[2b/4] Running Mandiant capa & FLOSS Forensics ({primary_pe.name})...", flush=True)
+        capabilities, floss_strings = run_capa_and_floss(primary_pe)
 
     print("[3/4] Scanning Strings, Configs & YARA Defensive Artifacts...", flush=True)
     str_res = extract_strings_and_configs(files_to_scan, scan_root)
@@ -589,6 +642,14 @@ def run_thickclient_scan(app_path: Path, report_dir: Path) -> dict[str, Any]:
 
     pe_res["binary_info"].update(hashes)
     pe_res.update(str_res)
+    pe_res["capabilities"] = capabilities
+    pe_res["floss_strings"] = floss_strings
+    for fs in floss_strings:
+        for u in URL_RE.findall(fs["value"]):
+            if u not in pe_res.setdefault("urls", []):
+                pe_res["urls"].append(u)
+                if u.lower().startswith("http://") and u not in pe_res.setdefault("cleartext_urls", []):
+                    pe_res["cleartext_urls"].append(u)
 
     score = 100
     for f in pe_res.get("findings", []) + pe_res.get("config_findings", []) + pe_res.get("yara_hits", []):
@@ -612,7 +673,7 @@ def run_thickclient_scan(app_path: Path, report_dir: Path) -> dict[str, Any]:
         "target_input": app_path.name,
         "target_host": app_path.name,
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "tools": ["winchecksec", "pefile", "lief", "signify", "yara", "strings-config"],
+        "tools": ["winchecksec", "pefile", "lief", "signify", "yara", "capa", "floss", "strings-config"],
     }
     (report_dir / "scan-meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 

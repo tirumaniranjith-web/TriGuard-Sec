@@ -54,12 +54,14 @@ All modes include **automated visual evidence screenshots**, **separate Microsof
 | **Web Audit (`modules/web_audit.py`)** | HTTP security header audit, Software/Version inventory, **WordPress + Plugin/Theme/User enumeration**, **JS bundle scanning for API endpoints & masked secrets/DB strings**, and **automated headless browser PNG screenshots** |
 | **Nuclei** | SSL/TLS checks (`ssl/`) + tech/version detection + target-scoped CVE/exposure checks + WordPress templates + active DAST fuzzing (`-dast`) |
 | **OWASP ZAP (Deep Mode)** | Auto-selects a free local port (avoids `8080` conflicts), imports all discovered URLs, runs **Traditional Spider + Headless Chrome AJAX Spider** (for React/Angular/Vue SPAs), and supports Greybox auth via ZAP Replacer |
-| **Wapiti3** | Automated web vulnerability scanner (XSS, SQLi, Command Injection, LFI, SSRF, XXE, CRLF, CSP, cookie flags, HTTP headers) |
+| **Wapiti3 & Dalfox** | Automated web vulnerability scanning (**Wapiti3**: XSS/SQLi/Command Injection/LFI/SSRF/XXE + **Dalfox**: dedicated active XSS checks on parameterized URLs) |
+| **Arjun** | Hidden HTTP query parameter discovery on endpoints |
+| **Gitleaks, Semgrep & Trivy** | **Gitleaks** scans fetched JS bundles & repos for secrets; **Semgrep** (SAST) & **Trivy** (`trivy fs` SCA/CVEs) scan an optional local source/repo folder (`-SourceDir`) |
 | **Burp Suite Integration** | Optional `-BurpProxy` traffic forwarding to populate Burp's Site Map + `-BurpReportFile` XML importer into the UI & Word reports |
 | **OWASP OFFAT & Nikto** | OpenAPI security fuzzing (when an OpenAPI spec is given) + optional Nikto scan (when installed) |
-| **API / Postman Scanner (`modules/api_postman_scanner.py`)** | Dedicated Postman-style API tester & OWASP API Top 10 scanner: Postman Collections (`.json`), OpenAPI/Swagger, Auth vs No-Auth BOLA diff, JWT structure audit, CORS reflection, rate-limit, excessive JSON exposure (masked), OFFAT & Nuclei API |
+| **API / Postman Scanner (`modules/api_postman_scanner.py`)** | Dedicated Postman-style API tester & OWASP API Top 10 scanner: Postman Collections (`.json`), OpenAPI/Swagger, **Schemathesis** property tests, **GraphQL introspection audit**, Auth vs No-Auth & **Cross-User IDOR** diff, JWT audit, CORS reflection, rate-limit, excessive JSON exposure (masked), OFFAT & Nuclei API |
 | **Mobile Scanner (`modules/mobile_scanner.py`)** | Zero-Docker `.apk`/`.aab`/`.ipa` static audit: Androguard / `Info.plist`, **JADX** decompiler, **MobSFScan (SAST)**, **APKLeaks**, automatic **`MobSF_Report.pdf`**, plus optional **Official MobSF Server** & **Ostorlab** |
-| **Thick-Client Scanner (`modules/thickclient_scanner.py`)** | Defensive `.exe`/`.dll`/`.msi`/`.zip` audit: **Winchecksec** + **pefile** + **LIEF** (ASLR/DEP/CFG/SafeSEH), **Authenticode** (`signify`), entropy/PDB/DLL imports, **YARA**, `.config` checks & masked secrets/URLs |
+| **Thick-Client Scanner (`modules/thickclient_scanner.py`)** | Defensive `.exe`/`.dll`/`.msi`/`.zip` audit: **Winchecksec** + **pefile** + **LIEF** (ASLR/DEP/CFG/SafeSEH), **Authenticode** (`signify`), **Mandiant capa** (capabilities) + **FLOSS** (stack/decoded strings), entropy/PDB/DLL imports, **YARA**, `.config` checks & masked secrets/URLs |
 | **`Launch_Security_UI.bat` / `ui/`** | Auto-restarting local FastAPI Web Dashboard (`http://127.0.0.1:8787`) with **`? Help & Steps`** guide and collapsible **Latest Critical CVEs & Alerts** ticker |
 | **`run-scan.ps1`** | Unified PowerShell CLI orchestrator |
 | **`report_builder.py`** | Builds separate formatted Word (`.docx`) reports with embedded screenshots |
@@ -220,6 +222,8 @@ Every scan creates a timestamped folder under `reports\<timestamp>_<target>\` co
 * `08_OFFAT_API_Report.docx` — OpenAPI test results *(when `-OpenApiFile` is provided)*
 * `09_Wapiti_Report.docx` — Wapiti findings *(when Wapiti runs and finds issues)*
 * `10_Burp_Suite_Report.docx` — imported Burp Suite issues *(when `-BurpReportFile` is provided)*
+* `11_Dalfox_Arjun_Parameters_XSS_Report.docx` — Arjun hidden parameter discovery & Dalfox active XSS results *(when findings/params exist)*
+* `12_Gitleaks_Semgrep_Trivy_SCA_Report.docx` — Gitleaks secret hits, Semgrep SAST, Trivy dependency CVEs & Cross-User IDOR differential results *(when triggered)*
 
 **API / Postman Scan Reports:**
 * `00_API_Security_Executive_Report.docx` — overall API security score, JWT audit, exposed OpenAPI/GraphQL specs & embedded `01_api_postman_summary.png`

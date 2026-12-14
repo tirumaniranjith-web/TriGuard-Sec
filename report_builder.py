@@ -542,6 +542,46 @@ def collect_scan_data(report_dir: Path, target_host: str = "") -> dict[str, Any]
     offat_data = parse_offat(report_dir)
     web_audit = parse_web_audit(report_dir)
 
+    def _safe_json(fname: str, default: Any) -> Any:
+        p = report_dir / fname
+        if not p.exists():
+            return default
+        try:
+            return json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            return default
+
+    raw_dalfox = _safe_json("dalfox-report.json", [])
+    dalfox_data = raw_dalfox if isinstance(raw_dalfox, list) else (raw_dalfox.get("results") or [] if isinstance(raw_dalfox, dict) else [])
+    arjun_raw = _safe_json("arjun-report.json", {})
+    arjun_data: list[dict[str, Any]] = []
+    if isinstance(arjun_raw, dict):
+        for ep, info in arjun_raw.items():
+            params = info.get("params") if isinstance(info, dict) else (info if isinstance(info, list) else [])
+            if params:
+                arjun_data.append({"url": ep, "params": params})
+    gitleaks_raw = _safe_json("gitleaks-report.json", [])
+    gitleaks_data = gitleaks_raw if isinstance(gitleaks_raw, list) else []
+    semgrep_raw = _safe_json("semgrep-report.json", {})
+    semgrep_data = (semgrep_raw.get("results") or []) if isinstance(semgrep_raw, dict) else []
+    trivy_raw = _safe_json("trivy-report.json", {})
+    trivy_vulns: list[dict[str, Any]] = []
+    if isinstance(trivy_raw, dict):
+        for res in trivy_raw.get("Results") or []:
+            tgt = res.get("Target", "")
+            for v in res.get("Vulnerabilities") or []:
+                trivy_vulns.append({
+                    "target": tgt,
+                    "pkg": v.get("PkgName", ""),
+                    "installed": v.get("InstalledVersion", ""),
+                    "fixed": v.get("FixedVersion", ""),
+                    "cve": v.get("VulnerabilityID", ""),
+                    "severity": v.get("Severity", "UNKNOWN"),
+                    "title": v.get("Title", ""),
+                })
+    idor_raw = _safe_json("idor-report.json", [])
+    idor_data = idor_raw if isinstance(idor_raw, list) else []
+
     # Consolidate Software & Versions Inventory
     software_inventory: list[dict[str, str]] = []
     seen_sw: set[tuple[str, str]] = set()
@@ -582,6 +622,12 @@ def collect_scan_data(report_dir: Path, target_host: str = "") -> dict[str, Any]
         "burp": burp_data,
         "offat": offat_data,
         "web_audit": web_audit,
+        "dalfox": dalfox_data[:200],
+        "arjun": arjun_data[:100],
+        "gitleaks": gitleaks_data[:200],
+        "semgrep": semgrep_data[:200],
+        "trivy": trivy_vulns[:200],
+        "idor": idor_data[:100],
         "software_inventory": software_inventory,
     }
 
@@ -977,6 +1023,10 @@ def generate_all_docx(report_dir: Path, target_host: str = "") -> list[str]:
         overview_rows.append(["Burp Suite (Imported XML)", f"{len(data['burp'])} issue(s)", "10_Burp_Suite_Report.docx"])
     if data["offat"]:
         overview_rows.append(["OWASP OFFAT (API)", f"{len(data['offat'])} API test results", "08_OFFAT_API_Report.docx"])
+    if data.get("dalfox") or data.get("arjun"):
+        overview_rows.append(["Dalfox (XSS) & Arjun (Params)", f"{len(data.get('dalfox', []))} XSS, {len(data.get('arjun', []))} param targets", "11_Dalfox_Arjun_Parameters_XSS_Report.docx"])
+    if data.get("gitleaks") or data.get("semgrep") or data.get("trivy") or data.get("idor"):
+        overview_rows.append(["Gitleaks / Semgrep / Trivy / IDOR", f"{len(data.get('gitleaks',[]))} secrets, {len(data.get('semgrep',[]))} SAST, {len(data.get('trivy',[]))} CVEs, {len(data.get('idor',[]))} IDOR", "12_Gitleaks_Semgrep_Trivy_SCA_Report.docx"])
     _add_styled_table(exec_doc, ["Scanner / Module", "Result Summary", "Word Report File"], overview_rows, [2.1, 2.5, 2.4])
 
     exec_doc.add_heading("2. Detected Software & Versions Inventory", level=1)
@@ -1007,6 +1057,83 @@ def generate_all_docx(report_dir: Path, target_host: str = "") -> list[str]:
     exec_out = report_dir / "00_Executive_Summary.docx"
     exec_doc.save(exec_out)
     generated.insert(0, exec_out.name)
+
+    if data.get("dalfox") or data.get("arjun"):
+        dx_doc = _new_doc(
+            f"Dalfox XSS & Arjun Parameter Discovery — {target_host}",
+            f"Dalfox Results: {len(data.get('dalfox', []))}  |  Arjun Endpoints: {len(data.get('arjun', []))}",
+        )
+        dx_doc.add_heading("1. Arjun Hidden Parameter Discovery", level=1)
+        _add_styled_table(
+            dx_doc,
+            ["Endpoint", "Discovered Parameters"],
+            [[a["url"], ", ".join(map(str, a.get("params", [])))] for a in data.get("arjun", [])],
+            [3.2, 3.8],
+        )
+        dx_doc.add_heading("2. Dalfox XSS Findings", level=1)
+        _add_styled_table(
+            dx_doc,
+            ["Type / Severity", "Parameter", "Method / URL", "Evidence"],
+            [
+                [
+                    str(d.get("type") or d.get("severity") or "XSS"),
+                    str(d.get("param") or "-"),
+                    f"{d.get('method', 'GET')} {d.get('data') or d.get('url') or '-'}",
+                    str(d.get("message_str") or d.get("evidence") or "-")[:200],
+                ]
+                for d in data.get("dalfox", [])
+            ],
+            [1.1, 1.1, 2.6, 2.2],
+        )
+        dx_out = report_dir / "11_Dalfox_Arjun_Parameters_XSS_Report.docx"
+        dx_doc.save(dx_out)
+        generated.append(dx_out.name)
+
+    if data.get("gitleaks") or data.get("semgrep") or data.get("trivy") or data.get("idor"):
+        sast_doc = _new_doc(
+            f"Gitleaks Secrets, Semgrep SAST, Trivy SCA & IDOR Report — {target_host}",
+            f"Gitleaks: {len(data.get('gitleaks',[]))}  |  Semgrep: {len(data.get('semgrep',[]))}  |  Trivy CVEs: {len(data.get('trivy',[]))}  |  IDOR: {len(data.get('idor',[]))}",
+        )
+        sast_doc.add_heading("1. Gitleaks Secret Findings", level=1)
+        _add_styled_table(
+            sast_doc,
+            ["Rule", "File", "Line", "Match Preview (Masked)"],
+            [[str(g.get("RuleID", "-")), str(g.get("File", "-")), str(g.get("StartLine", "-")), str(g.get("Secret", ""))[:4] + "****"] for g in data.get("gitleaks", [])],
+            [1.5, 3.0, 0.7, 1.8],
+        )
+        sast_doc.add_heading("2. Semgrep SAST Findings", level=1)
+        _add_styled_table(
+            sast_doc,
+            ["Severity", "Rule ID", "Path", "Message"],
+            [
+                [
+                    str((s.get("extra") or {}).get("severity", "WARNING")),
+                    str(s.get("check_id", "-")),
+                    f"{s.get('path', '-')}:{(s.get('start') or {}).get('line', '-')}",
+                    str((s.get("extra") or {}).get("message", "-"))[:220],
+                ]
+                for s in data.get("semgrep", [])
+            ],
+            [0.9, 1.8, 1.8, 2.5],
+        )
+        sast_doc.add_heading("3. Trivy Dependency Vulnerabilities (CVEs)", level=1)
+        _add_styled_table(
+            sast_doc,
+            ["Severity", "CVE ID", "Package", "Installed -> Fixed"],
+            [[str(t["severity"]), str(t["cve"]), f"{t['pkg']} ({t['target']})", f"{t['installed']} -> {t['fixed'] or 'No fix yet'}"] for t in data.get("trivy", [])],
+            [0.9, 1.3, 2.4, 2.4],
+        )
+        if data.get("idor"):
+            sast_doc.add_heading("4. Cross-User IDOR Differential Findings", level=1)
+            _add_styled_table(
+                sast_doc,
+                ["Severity", "URL", "Detail"],
+                [[str(i["severity"]), str(i["url"]), str(i["detail"])] for i in data.get("idor", [])],
+                [0.9, 2.8, 3.3],
+            )
+        sast_out = report_dir / "12_Gitleaks_Semgrep_Trivy_SCA_Report.docx"
+        sast_doc.save(sast_out)
+        generated.append(sast_out.name)
 
     (report_dir / "parsed-summary.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
     return generated
@@ -1343,6 +1470,22 @@ def generate_thickclient_docx(report_dir: Path) -> list[str]:
     if tc.get("unsafe_apis"):
         doc1.add_heading("3. Legacy Unsafe C Runtime / Loader APIs", level=1)
         _add_styled_table(doc1, ["API Name"], [[a] for a in tc["unsafe_apis"]], [7.0])
+    if tc.get("capabilities"):
+        doc1.add_heading("4. Mandiant capa Binary Capabilities (MITRE ATT&CK / MBC)", level=1)
+        _add_styled_table(
+            doc1,
+            ["Capability", "Namespace", "ATT&CK / MBC"],
+            [[c["capability"], c["namespace"], f"{c['attack']} | {c['mbc']}"] for c in tc["capabilities"][:100]],
+            [2.4, 2.0, 2.6],
+        )
+    if tc.get("floss_strings"):
+        doc1.add_heading("5. Mandiant FLOSS Stack / Tight / Decoded Strings", level=1)
+        _add_styled_table(
+            doc1,
+            ["Type", "Extracted String"],
+            [[fs["kind"], fs["value"]] for fs in tc["floss_strings"][:120]],
+            [1.2, 5.8],
+        )
     out1 = report_dir / "01_ThickClient_Hardening_and_DLL_Report.docx"
     doc1.save(out1)
     generated.append(out1.name)
@@ -1499,8 +1642,25 @@ def generate_api_docx(report_dir: Path) -> list[str]:
             ],
             [1.8, 0.7, 2.4, 0.8, 1.3],
         )
+    if ap.get("schemathesis_results"):
+        doc2.add_heading("3. Schemathesis OpenAPI Property Checks", level=1)
+        _add_styled_table(
+            doc2,
+            ["Status / Case", "Detail"],
+            [[str(s.get("status") or s.get("type") or "Case"), str(s)[:240]] for s in ap["schemathesis_results"][:100]],
+            [1.6, 5.4],
+        )
+    if ap.get("graphql_audit"):
+        g = ap["graphql_audit"]
+        doc2.add_heading("4. GraphQL Security Audit", level=1)
+        _add_styled_table(
+            doc2,
+            ["Endpoint", "Introspection", "Types Count", "Sample Types"],
+            [[str(g.get("endpoint")), str(g.get("introspection_enabled")), str(g.get("types_count")), ", ".join(g.get("sample_types", [])[:15])]],
+            [2.2, 1.0, 1.0, 2.8],
+        )
     if ap.get("nuclei_results"):
-        doc2.add_heading("3. Nuclei API & Spec Exposure Results", level=1)
+        doc2.add_heading("5. Nuclei API & Spec Exposure Results", level=1)
         _add_styled_table(
             doc2,
             ["Severity", "Template", "Matched URL"],

@@ -214,18 +214,31 @@
           <label class="chk"><input type="checkbox" class="toolChk" value="nuclei" checked /> Nuclei (SSL/Tech/WP/CVE)</label>
           <label class="chk"><input type="checkbox" class="toolChk" value="zap" checked /> OWASP ZAP (Deep)</label>
           <label class="chk"><input type="checkbox" class="toolChk" value="wapiti" checked /> Wapiti (XSS/SQLi/DAST)</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="dalfox" checked /> Dalfox (Active XSS)</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="arjun" checked /> Arjun (Hidden Params)</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="gitleaks" checked /> Gitleaks (JS/Code Secrets)</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="semgrep" checked /> Semgrep (Source SAST)</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="trivy" checked /> Trivy (Deps / CVEs)</label>
           <label class="chk"><input type="checkbox" class="toolChk" value="nikto" /> Nikto (if installed)</label>
           <label class="chk"><input type="checkbox" class="toolChk" value="offat" checked /> OFFAT (OpenAPI)</label>
         </div>
 
         <label>Scan Options</label>
         <div class="tools-grid">
-          <label class="chk" title="Uncheck to run ZAP Active Scan + Nuclei DAST + Wapiti Active XSS/SQLi"><input id="passiveChk" type="checkbox" /> Safe Passive-Only</label>
+          <label class="chk" title="Uncheck to run ZAP Active Scan + Nuclei DAST + Wapiti + Dalfox"><input id="passiveChk" type="checkbox" /> Safe Passive-Only</label>
           <label class="chk"><input id="fullPortsChk" type="checkbox" /> Full 65k Nmap Ports</label>
         </div>
 
-        <label>OpenAPI / Swagger Path (optional)</label>
-        <input id="openapiInput" type="text" placeholder="C:\path\to\openapi.yaml" />
+        <div class="tools-grid" style="margin-top:4px;">
+          <div>
+            <label style="margin-top:4px;">OpenAPI / Swagger (optional)</label>
+            <input id="openapiInput" type="text" placeholder="C:\path\to\openapi.yaml" />
+          </div>
+          <div>
+            <label style="margin-top:4px;">Local Source / Repo Folder (Semgrep + Trivy)</label>
+            <input id="sourceDirInput" type="text" placeholder="C:\path\to\webapp-repo" />
+          </div>
+        </div>
 
         <label>Burp Suite Pro / Proxy (optional — Community has no auto-scanner)</label>
         <div class="tools-grid">
@@ -259,6 +272,8 @@
             <label>Password (never saved to disk/reports)</label>
             <input id="passwordInput" type="password" placeholder="••••••••" />
           </div>
+          <label>Secondary User Header (optional — Cross-User IDOR Test)</label>
+          <input id="secondaryAuthInput" type="password" placeholder="Authorization: Bearer USER_B_TOKEN" />
         </div>
         <div class="help-tip">
           <strong>Web Quick Steps:</strong> 1) Enter domain/IP/URL • 2) Uncheck <em>Safe Passive-Only</em> on test/staging apps for active ZAP/Nuclei/Wapiti • 3) Optionally add Greybox login, OpenAPI, or Burp Pro/XML • 4) Click <strong>Start Scan</strong> and download Word (<code>.docx</code>) reports per tool.
@@ -302,6 +317,8 @@
           </div>
           <label>Custom Headers (JSON)</label>
           <input id="apiHeadersInput" type="text" value="{}" placeholder='{"X-Client-Version": "1.0"}' />
+          <label>Secondary User Header (optional — IDOR/BOLA User B Check)</label>
+          <input id="apiSecondaryAuthInput" type="password" placeholder="Authorization: Bearer USER_B_TOKEN" />
         </div>
 
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;">
@@ -398,6 +415,7 @@
       <button class="tab-btn" onclick="switchTab('nikto', this)">Server Audit / Nikto</button>
       <button class="tab-btn" onclick="switchTab('shots', this)">Screenshots</button>
       <button class="tab-btn" onclick="switchTab('offat', this)">OFFAT API</button>
+      <button class="tab-btn" onclick="switchTab('web_extras', this)">Dalfox / Arjun / SAST / Trivy</button>
       <button id="liveTabBtn" class="tab-btn" onclick="switchTab('livelog', this)">Live Scan Status</button>
     </div>
 
@@ -580,6 +598,7 @@ async function startApiScan() {
   fd.append("basic_user", document.getElementById("apiBasicUserInput").value);
   fd.append("basic_pass", document.getElementById("apiBasicPassInput").value);
   fd.append("headers_json", document.getElementById("apiHeadersInput").value || "{}");
+  fd.append("secondary_auth_header", document.getElementById("apiSecondaryAuthInput").value || "");
   fd.append("endpoints_json", JSON.stringify(endpoints));
   if (collEl.files && collEl.files.length) fd.append("collection_file", collEl.files[0]);
   if (specEl.files && specEl.files.length) fd.append("openapi_file", specEl.files[0]);
@@ -708,6 +727,8 @@ async function startScan() {
     passive_only: document.getElementById("passiveChk").checked,
     full_ports: document.getElementById("fullPortsChk").checked,
     open_api_file: document.getElementById("openapiInput").value.trim(),
+    source_dir: document.getElementById("sourceDirInput").value.trim(),
+    secondary_auth_header: document.getElementById("secondaryAuthInput").value.trim(),
     burp_proxy: document.getElementById("burpProxyInput").value.trim(),
     burp_report_file: document.getElementById("burpReportInput").value.trim(),
     burp_api_url: document.getElementById("burpApiUrlInput").value.trim(),
@@ -1114,9 +1135,19 @@ function renderTab() {
     const nucRows = (ap.nuclei_results || []).slice(0, 150).map(n =>
       `<tr><td>${sevBadge((n.info||{}).severity || 'info')}</td><td><strong>${esc((n.info||{}).name || n['template-id'])}</strong></td><td><code>${esc(n['matched-at'] || n.host || '-')}</code></td></tr>`
     ).join("") || `<tr><td colspan="3" class="muted">No Nuclei API template findings recorded.</td></tr>`;
+    const schRows = (ap.schemathesis_results || []).slice(0, 120).map(s =>
+      `<tr><td>${esc(s.status || s.type || 'Check')}</td><td><code>${esc(JSON.stringify(s).slice(0, 220))}</code></td></tr>`
+    ).join("") || `<tr><td colspan="2" class="muted">No Schemathesis checks recorded (upload an OpenAPI YAML/JSON file).</td></tr>`;
+    const gql = ap.graphql_audit;
+    const gqlHtml = gql
+      ? `<div class="pm-inspector" style="margin-top:14px;"><strong>GraphQL Security Audit:</strong> <code>${esc(gql.endpoint)}</code> — Introspection Enabled (${gql.types_count} types): <code>${esc((gql.sample_types||[]).join(', '))}</code></div>`
+      : `<div class="muted" style="margin-top:12px;">No GraphQL Introspection endpoint exposed.</div>`;
     container.innerHTML = `
       <h3>OFFAT OpenAPI Fuzzing Results</h3>
       <table><thead><tr><th>Test</th><th>Method</th><th>Endpoint</th><th>Status</th><th>Result</th></tr></thead><tbody>${offRows}</tbody></table>
+      <h3 style="margin-top:18px;">Schemathesis OpenAPI Property Checks</h3>
+      <table><thead><tr><th>Status / Type</th><th>Detail</th></tr></thead><tbody>${schRows}</tbody></table>
+      ${gqlHtml}
       <h3 style="margin-top:18px;">Nuclei API &amp; Exposure Results</h3>
       <table><thead><tr><th>Severity</th><th>Template</th><th>Matched URL</th></tr></thead><tbody>${nucRows}</tbody></table>
     `;
@@ -1187,6 +1218,12 @@ function renderTab() {
       `<tr><td><code>${esc(dl.dll)}</code></td><td>${dl.category.includes('Third-Party')?`<span class="badge b-med">${esc(dl.category)}</span>`:esc(dl.category)}</td></tr>`
     ).join("") || `<tr><td colspan="2" class="muted">No DLL imports recorded.</td></tr>`;
     const apiList = (tc.unsafe_apis || []).map(a => `<span class="badge b-low" style="margin:2px;">${esc(a)}</span>`).join("") || `<span class="muted">None flagged.</span>`;
+    const capRows = (tc.capabilities || []).slice(0, 100).map(c =>
+      `<tr><td><strong>${esc(c.capability)}</strong></td><td>${esc(c.namespace)}</td><td>${esc(c.attack)} | ${esc(c.mbc)}</td></tr>`
+    ).join("") || `<tr><td colspan="3" class="muted">No Mandiant capa rules triggered.</td></tr>`;
+    const flRows = (tc.floss_strings || []).slice(0, 120).map(fs =>
+      `<tr><td><span class="badge b-low">${esc(fs.kind)}</span></td><td><code>${esc(fs.value)}</code></td></tr>`
+    ).join("") || `<tr><td colspan="2" class="muted">No stack/tight/decoded obfuscated strings extracted by FLOSS.</td></tr>`;
     container.innerHTML = `
       <h3>PE Sections &amp; Entropy</h3>
       <table><thead><tr><th>Section</th><th>Virtual Size</th><th>Raw Size</th><th>Shannon Entropy</th><th>RWX</th></tr></thead><tbody>${sRows}</tbody></table>
@@ -1194,6 +1231,10 @@ function renderTab() {
       <div style="margin-bottom:14px;">${apiList}</div>
       <h3>Imported DLLs (${(tc.imported_dlls || []).length})</h3>
       <table><thead><tr><th>DLL</th><th>Category</th></tr></thead><tbody>${dRows}</tbody></table>
+      <h3 style="margin-top:18px;">Mandiant capa Binary Capabilities (${(tc.capabilities || []).length})</h3>
+      <table><thead><tr><th>Capability</th><th>Namespace</th><th>MITRE ATT&amp;CK / MBC</th></tr></thead><tbody>${capRows}</tbody></table>
+      <h3 style="margin-top:18px;">Mandiant FLOSS Decoded / Stack / Tight Strings (${(tc.floss_strings || []).length})</h3>
+      <table><thead><tr><th>Type</th><th>Decoded String</th></tr></thead><tbody>${flRows}</tbody></table>
     `;
   } else if (currentTab === "tc_secrets") {
     const tc = d.thickclient || {};
@@ -1516,6 +1557,21 @@ function renderTab() {
       `<tr><td>${esc(o.test_name || o.test || "-")}</td><td>${esc(o.method || "-")}</td><td>${esc(o.endpoint || o.url || "-")}</td><td>${esc(o.response_status_code || o.status_code || "-")}</td><td>${esc(o.result ?? o.success ?? "-")}</td></tr>`
     ).join("") || `<tr><td colspan="5" class="muted">No OFFAT API results recorded (provide an OpenAPI file to run OFFAT).</td></tr>`;
     container.innerHTML = `<table><thead><tr><th>Test</th><th>Method</th><th>Endpoint</th><th>Status</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>`;
+  } else if (currentTab === "web_extras") {
+    const arjRows = (d.arjun || []).map(a => `<tr><td><code>${esc(a.url)}</code></td><td>${(a.params||[]).map(p=>`<code>${esc(p)}</code>`).join(', ')}</td></tr>`).join("") || `<tr><td colspan="2" class="muted">No Arjun hidden parameters discovered.</td></tr>`;
+    const dlxRows = (d.dalfox || []).map(x => `<tr><td>${sevBadge(x.severity||x.type||'HIGH')}</td><td><code>${esc(x.param||'-')}</code></td><td><code>${esc(x.data||x.url||'-')}</code></td><td>${esc(x.message_str||x.evidence||'-')}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">No Dalfox XSS issues recorded.</td></tr>`;
+    const glRows = (d.gitleaks || []).map(g => `<tr><td><span class="badge b-high">${esc(g.RuleID||'-')}</span></td><td>${esc(g.File||'-')}:${esc(g.StartLine||'-')}</td><td><code>${esc((g.Secret||'').slice(0,4))}****</code></td></tr>`).join("") || `<tr><td colspan="3" class="muted">No Gitleaks secret hits.</td></tr>`;
+    const sgRows = (d.semgrep || []).map(s => `<tr><td>${sevBadge((s.extra||{}).severity||'WARNING')}</td><td><code>${esc(s.check_id)}</code></td><td>${esc(s.path)}:${esc((s.start||{}).line||'-')}</td><td>${esc((s.extra||{}).message||'')}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">No Semgrep SAST results (set Local Source / Repo Folder on launch).</td></tr>`;
+    const tvRows = (d.trivy || []).map(t => `<tr><td>${sevBadge(t.severity)}</td><td><strong>${esc(t.cve)}</strong></td><td>${esc(t.pkg)} (${esc(t.target)})</td><td>${esc(t.installed)} &rarr; ${esc(t.fixed||'None')}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">No Trivy dependency CVEs recorded (set Local Source / Repo Folder on launch).</td></tr>`;
+    const idRows = (d.idor || []).map(i => `<tr><td>${sevBadge(i.severity)}</td><td><code>${esc(i.url)}</code></td><td>${esc(i.detail)}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">No cross-user IDOR differences flagged.</td></tr>`;
+    container.innerHTML = `
+      <h3>Arjun Hidden Parameter Discovery</h3><table><thead><tr><th>Endpoint</th><th>Parameters</th></tr></thead><tbody>${arjRows}</tbody></table>
+      <h3 style="margin-top:16px;">Dalfox Active XSS Scanner</h3><table><thead><tr><th>Severity</th><th>Param</th><th>URL</th><th>Detail</th></tr></thead><tbody>${dlxRows}</tbody></table>
+      <h3 style="margin-top:16px;">Gitleaks Secret Detection (JS Bundles / Repo)</h3><table><thead><tr><th>Rule</th><th>File:Line</th><th>Masked</th></tr></thead><tbody>${glRows}</tbody></table>
+      <h3 style="margin-top:16px;">Semgrep Source SAST</h3><table><thead><tr><th>Severity</th><th>Rule</th><th>File:Line</th><th>Message</th></tr></thead><tbody>${sgRows}</tbody></table>
+      <h3 style="margin-top:16px;">Trivy Dependency &amp; CVE Scan</h3><table><thead><tr><th>Severity</th><th>CVE</th><th>Package</th><th>Version</th></tr></thead><tbody>${tvRows}</tbody></table>
+      <h3 style="margin-top:16px;">Cross-User IDOR Differential Check</h3><table><thead><tr><th>Severity</th><th>Endpoint</th><th>Detail</th></tr></thead><tbody>${idRows}</tbody></table>
+    `;
   }
 }
 
