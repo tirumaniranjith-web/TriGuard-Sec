@@ -1,5 +1,5 @@
 """
-Local Web UI Server for RK-webscans.
+Local Web UI Server for TriGuard-Sec.
 Serves the dashboard UI, launches/stops Blackbox or Greybox authenticated scans
 via run-scan.ps1, streams live logs, serves screenshot evidence, and downloads Word (.docx) reports.
 """
@@ -29,7 +29,7 @@ UI_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 import report_builder  # noqa: E402
 
-app = FastAPI(title="RK-webscans Dashboard")
+app = FastAPI(title="TriGuard-Sec Dashboard")
 
 _scan_lock = threading.Lock()
 _active_scan: dict[str, Any] = {
@@ -177,7 +177,7 @@ def start_scan(req: ScanRequest) -> dict[str, Any]:
             "pid": proc.pid,
             "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "exit_code": None,
-            "log_lines": [f"Started RK-webscans ({auth_mode}) {scan_id} for target: {target}"],
+            "log_lines": [f"Started TriGuard-Sec ({auth_mode}) {scan_id} for target: {target}"],
             "proc": proc,
         })
         t = threading.Thread(target=_reader_thread, args=(proc, scan_id), daemon=True)

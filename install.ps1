@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Bootstraps all dependencies for Ranjith.rk AutoScan on a fresh Windows PC:
+    Bootstraps all dependencies for TriGuard-Sec on a fresh Windows PC:
     - Nuclei, Katana, ffuf (official GitHub releases)
     - Nmap (via winget)
     - OWASP ZAP (via official GitHub Windows installer, if not already installed)

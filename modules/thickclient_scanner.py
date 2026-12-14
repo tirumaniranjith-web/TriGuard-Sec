@@ -1,5 +1,5 @@
 """
-Defensive Thick-Client Binary & Application Security Scanner for RK-webappscan.
+Defensive Thick-Client Binary & Application Security Scanner for TriGuard-Sec.
 Supports Windows .exe, .dll, .msi, or .zip packaged desktop applications:
   1. PE Security Mitigations & Compiler Hardening (Trail of Bits winchecksec + pefile + LIEF)
   2. Authenticode Digital Signature & Publisher Trust (signify + Windows Get-AuthenticodeSignature)

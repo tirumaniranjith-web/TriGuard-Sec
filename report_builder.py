@@ -1,5 +1,5 @@
 """
-Unified Report Parser & Word (.docx) Generator for RK-webscans.
+Unified Report Parser & Word (.docx) Generator for TriGuard-Sec.
 
 Parses tool outputs inside a scan report directory, enforces strict target-domain
 scoping, groups directory findings by HTTP response status code (filtering soft-404
@@ -938,7 +938,7 @@ def generate_all_docx(report_dir: Path, target_host: str = "") -> list[str]:
 
     # 0. Combined Executive Summary (+ Software & Versions + Embedded Screenshots)
     exec_doc = _new_doc(
-        f"RK-webscans Executive Security Summary — {host}",
+        f"TriGuard-Sec Executive Security Summary — {host}",
         f"Target: {host}  |  Web URL: {web_url}  |  Auth: {auth_status}  |  Scan Time: {scan_time}",
     )
     exec_doc.add_heading("1. Tool-by-Tool Coverage Summary", level=1)

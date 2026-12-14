@@ -1,5 +1,5 @@
 """
-Greybox Authenticated Session Helper for RK-webscans.
+Greybox Authenticated Session Helper for TriGuard-Sec.
 Supports header, cookie, or interactive form-login capture without persisting
 plaintext passwords to disk or reports.
 """

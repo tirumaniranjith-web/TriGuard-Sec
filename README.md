@@ -1,4 +1,4 @@
-# RK-webappscan
+# TriGuard-Sec
 
 Unified **Web UI + PowerShell/Python CLI** security scanning suite for **authorized** targets across three platforms:
 - **Web & API** (Blackbox & Greybox authenticated, WordPress, domains & IPs)
@@ -60,8 +60,8 @@ All modes include **automated visual evidence screenshots** and **separate Micro
 
 ### Option A: Clone with Git (Recommended)
 ```powershell
-git clone https://github.com/tirumaniranjith-web/RK-webappscan.git
-cd RK-webappscan
+git clone https://github.com/tirumaniranjith-web/TriGuard-Sec.git
+cd TriGuard-Sec
 .\install.ps1
 ```
 

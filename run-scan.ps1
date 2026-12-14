@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    RK-webscans Unified Security Scanner:
+    TriGuard-Sec Unified Security Scanner:
     - Nmap (Open Ports, Services/Versions, HTTP Methods, SSL/TLS & Ciphers)
     - Directory Discovery & Admin/Auth Forced Browsing (ffuf: common + admin/auth paths)
     - Domain-Scoped Web Crawling (Katana)
@@ -139,7 +139,7 @@ $reportDir = if ($OutputDir) { $OutputDir } else { Join-Path $PSScriptRoot "repo
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host " RK-webscans Unified Security Scanner" -ForegroundColor Cyan
+Write-Host " TriGuard-Sec Unified Security Scanner" -ForegroundColor Cyan
 Write-Host " Target Input : $rawTarget" -ForegroundColor Cyan
 Write-Host " Host / IP    : $targetHost" -ForegroundColor Cyan
 Write-Host " Auth Mode    : $AuthMode" -ForegroundColor Cyan
@@ -731,6 +731,6 @@ if (Test-Path $reportBuilder) {
 }
 
 Write-Host "`n============================================================" -ForegroundColor Green
-Write-Host " RK-webscans Complete!" -ForegroundColor Green
+Write-Host " TriGuard-Sec Complete!" -ForegroundColor Green
 Write-Host " Folder : $reportDir" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Green

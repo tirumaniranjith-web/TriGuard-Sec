@@ -1,5 +1,5 @@
 """
-Deep Web Audit Module for RK-webscans:
+Deep Web Audit Module for TriGuard-Sec:
 - Canonical URL resolution (avoids root-domain redirect issues in ffuf)
 - HTTP Server, Security Headers & HTTP Methods Audit
 - WordPress Core / Plugins / Themes / REST User Exposure Audit

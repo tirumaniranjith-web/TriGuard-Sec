@@ -1,5 +1,5 @@
 """
-Unified Mobile Application Security Scanner for RK-webappscan.
+Unified Mobile Application Security Scanner for TriGuard-Sec.
 Supports Android (.apk / .aab) and iOS (.ipa) files using:
   1. Official MobSF REST API (if local/remote MobSF server + API key provided)
   2. Native Windows Static Pipeline (zero Docker required):
