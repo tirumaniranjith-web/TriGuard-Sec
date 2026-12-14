@@ -141,68 +141,97 @@
   <!-- LEFT SIDEBAR -->
   <div>
     <div class="card">
-      <h2>New Authorized Scan</h2>
-      <label>Target Domain, IP, or URL</label>
-      <input id="targetInput" list="recentTargetsList" type="text" placeholder="e.g., staging.example.com or 192.168.1.25" />
-      <datalist id="recentTargetsList"></datalist>
-      <div id="recentTargetChips" class="recent-chips"></div>
-
-      <label>Select Scanners to Run</label>
-      <div class="tools-grid">
-        <label class="chk"><input type="checkbox" class="toolChk" value="nmap" checked /> Nmap (Ports/Methods/SSL)</label>
-        <label class="chk"><input type="checkbox" class="toolChk" value="ffuf" checked /> Dirs &amp; Admin Forced Browse</label>
-        <label class="chk"><input type="checkbox" class="toolChk" value="katana" checked /> Crawler (Katana)</label>
-        <label class="chk"><input type="checkbox" class="toolChk" value="webaudit" checked /> JS/API/WP/Screenshots</label>
-        <label class="chk"><input type="checkbox" class="toolChk" value="nuclei" checked /> Nuclei (SSL/Tech/WP/CVE)</label>
-        <label class="chk"><input type="checkbox" class="toolChk" value="zap" checked /> OWASP ZAP (Deep)</label>
-        <label class="chk"><input type="checkbox" class="toolChk" value="wapiti" checked /> Wapiti (XSS/SQLi/DAST)</label>
-        <label class="chk"><input type="checkbox" class="toolChk" value="nikto" /> Nikto (if installed)</label>
-        <label class="chk"><input type="checkbox" class="toolChk" value="offat" checked /> OFFAT (OpenAPI)</label>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <h2 style="margin:0;">New Authorized Scan</h2>
+      </div>
+      <div class="pill-row" style="margin-bottom:10px;">
+        <button id="modeWebBtn" type="button" class="pill active" onclick="setLauncherMode('web')">Web / API Scan</button>
+        <button id="modeMobileBtn" type="button" class="pill" onclick="setLauncherMode('mobile')">Mobile App Scan (.apk / .ipa)</button>
       </div>
 
-      <label>Scan Options</label>
-      <div class="tools-grid">
-        <label class="chk" title="Uncheck to run ZAP Active Scan + Nuclei DAST + Wapiti Active XSS/SQLi"><input id="passiveChk" type="checkbox" /> Safe Passive-Only</label>
-        <label class="chk"><input id="fullPortsChk" type="checkbox" /> Full 65k Nmap Ports</label>
-      </div>
+      <div id="webScanForm">
+        <label>Target Domain, IP, or URL</label>
+        <input id="targetInput" list="recentTargetsList" type="text" placeholder="e.g., staging.example.com or 192.168.1.25" />
+        <datalist id="recentTargetsList"></datalist>
+        <div id="recentTargetChips" class="recent-chips"></div>
 
-      <label>OpenAPI / Swagger Path (optional)</label>
-      <input id="openapiInput" type="text" placeholder="C:\path\to\openapi.yaml" />
-
-      <label>Burp Proxy URL / Burp XML Report (optional)</label>
-      <div class="tools-grid">
-        <input id="burpProxyInput" type="text" placeholder="http://127.0.0.1:8081" />
-        <input id="burpReportInput" type="text" placeholder="C:\path\to\burp.xml" />
-      </div>
-
-      <!-- GREYBOX AUTH SECTION -->
-      <div class="greybox-box">
-        <h3>Greybox Authenticated Scan (Deep Post-Login)</h3>
-        <label style="margin-top:4px;">Authentication Mode</label>
-        <select id="authModeSelect" onchange="toggleAuthFields()">
-          <option value="none">None (Blackbox / Public)</option>
-          <option value="header">Bearer / API Key Header</option>
-          <option value="cookie">Session Cookie</option>
-          <option value="form">Form Login (URL + Credentials)</option>
-        </select>
-
-        <div id="authHeaderBox" style="display:none;">
-          <label>Header or Cookie Value</label>
-          <input id="authHeaderInput" type="text" placeholder="Authorization: Bearer ... or session=xyz" />
+        <label>Select Scanners to Run</label>
+        <div class="tools-grid">
+          <label class="chk"><input type="checkbox" class="toolChk" value="nmap" checked /> Nmap (Ports/Methods/SSL)</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="ffuf" checked /> Dirs &amp; Admin Forced Browse</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="katana" checked /> Crawler (Katana)</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="webaudit" checked /> JS/API/WP/Screenshots</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="nuclei" checked /> Nuclei (SSL/Tech/WP/CVE)</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="zap" checked /> OWASP ZAP (Deep)</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="wapiti" checked /> Wapiti (XSS/SQLi/DAST)</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="nikto" /> Nikto (if installed)</label>
+          <label class="chk"><input type="checkbox" class="toolChk" value="offat" checked /> OFFAT (OpenAPI)</label>
         </div>
 
-        <div id="authFormBox" style="display:none;">
-          <label>Login URL</label>
-          <input id="loginUrlInput" type="text" placeholder="https://staging.example.com/login" />
-          <label>Username / Email</label>
-          <input id="usernameInput" type="text" placeholder="testuser@example.com" />
-          <label>Password (never saved to disk/reports)</label>
-          <input id="passwordInput" type="password" placeholder="••••••••" />
+        <label>Scan Options</label>
+        <div class="tools-grid">
+          <label class="chk" title="Uncheck to run ZAP Active Scan + Nuclei DAST + Wapiti Active XSS/SQLi"><input id="passiveChk" type="checkbox" /> Safe Passive-Only</label>
+          <label class="chk"><input id="fullPortsChk" type="checkbox" /> Full 65k Nmap Ports</label>
+        </div>
+
+        <label>OpenAPI / Swagger Path (optional)</label>
+        <input id="openapiInput" type="text" placeholder="C:\path\to\openapi.yaml" />
+
+        <label>Burp Suite Pro / Proxy (optional — Community has no auto-scanner)</label>
+        <div class="tools-grid">
+          <input id="burpProxyInput" type="text" placeholder="Proxy: http://127.0.0.1:8081" />
+          <input id="burpReportInput" type="text" placeholder="XML: C:\path\to\burp.xml" />
+          <input id="burpApiUrlInput" type="text" placeholder="Pro REST API: http://127.0.0.1:1337" />
+          <input id="burpApiKeyInput" type="password" placeholder="Burp Pro API Key" />
+        </div>
+
+        <!-- GREYBOX AUTH SECTION -->
+        <div class="greybox-box">
+          <h3>Greybox Authenticated Scan (Deep Post-Login)</h3>
+          <label style="margin-top:4px;">Authentication Mode</label>
+          <select id="authModeSelect" onchange="toggleAuthFields()">
+            <option value="none">None (Blackbox / Public)</option>
+            <option value="header">Bearer / API Key Header</option>
+            <option value="cookie">Session Cookie</option>
+            <option value="form">Form Login (URL + Credentials)</option>
+          </select>
+
+          <div id="authHeaderBox" style="display:none;">
+            <label>Header or Cookie Value</label>
+            <input id="authHeaderInput" type="text" placeholder="Authorization: Bearer ... or session=xyz" />
+          </div>
+
+          <div id="authFormBox" style="display:none;">
+            <label>Login URL</label>
+            <input id="loginUrlInput" type="text" placeholder="https://staging.example.com/login" />
+            <label>Username / Email</label>
+            <input id="usernameInput" type="text" placeholder="testuser@example.com" />
+            <label>Password (never saved to disk/reports)</label>
+            <input id="passwordInput" type="password" placeholder="••••••••" />
+          </div>
+        </div>
+      </div>
+
+      <div id="mobileScanForm" style="display:none;">
+        <label>Upload Android (.apk / .aab) or iOS (.ipa) File</label>
+        <input id="mobileFileInput" type="file" accept=".apk,.aab,.ipa" style="width:100%;padding:8px;background:var(--panel-2);border:1px dashed var(--accent);border-radius:6px;color:var(--text);" />
+        <div class="muted" style="margin-top:6px;">
+          Runs built-in <strong>MobSFScan (MobSF SAST rules)</strong>, <strong>APKLeaks</strong>, <strong>JADX Decompiler</strong>, and <strong>Androguard / IPA Plist Audit</strong> locally (no Docker needed), plus optional MobSF Server &amp; Ostorlab below.
+        </div>
+
+        <div class="greybox-box" style="margin-top:10px;">
+          <h3>Optional: Official MobSF Server &amp; Ostorlab</h3>
+          <label style="margin-top:4px;">MobSF Server URL (downloads official PDF + JSON)</label>
+          <input id="mobsfUrlInput" type="text" placeholder="http://127.0.0.1:8000" />
+          <label>MobSF REST API Key</label>
+          <input id="mobsfKeyInput" type="password" placeholder="MobSF API Key (optional)" />
+          <label>Ostorlab Cloud API Key (optional)</label>
+          <input id="ostorlabKeyInput" type="password" placeholder="Ostorlab API Key (optional)" />
         </div>
       </div>
 
       <div class="btn-row">
-        <button id="startBtn" class="btn-primary" onclick="startScan()">Start Scan</button>
+        <button id="startBtn" class="btn-primary" onclick="triggerScan()">Start Scan</button>
         <button id="stopBtn" class="btn-danger" onclick="stopScan()" disabled>Stop</button>
       </div>
 
@@ -232,7 +261,7 @@
       <button id="rebuildBtn" class="btn-secondary" onclick="rebuildDocx()" style="display:none;">Regenerate Word (.docx) Reports</button>
     </div>
 
-    <div class="tabs">
+    <div id="webTabs" class="tabs">
       <button class="tab-btn active" onclick="switchTab('overview', this)">Overview &amp; Word (.docx)</button>
       <button class="tab-btn" onclick="switchTab('nmap', this)">Nmap Ports &amp; Methods</button>
       <button class="tab-btn" onclick="switchTab('ssl', this)">SSL/TLS &amp; Ciphers</button>
@@ -250,6 +279,15 @@
       <button id="liveTabBtn" class="tab-btn" onclick="switchTab('livelog', this)">Live Scan Status</button>
     </div>
 
+    <div id="mobileTabs" class="tabs" style="display:none;">
+      <button class="tab-btn active" onclick="switchTab('mob_overview', this)">Mobile Overview &amp; MobSF Reports</button>
+      <button class="tab-btn" onclick="switchTab('mob_manifest', this)">Manifest / Plist &amp; Permissions</button>
+      <button class="tab-btn" onclick="switchTab('mob_sast', this)">MobSFScan Code SAST</button>
+      <button class="tab-btn" onclick="switchTab('mob_secrets', this)">APKLeaks Secrets &amp; APIs</button>
+      <button class="tab-btn" onclick="switchTab('mob_external', this)">MobSF Server &amp; Ostorlab</button>
+      <button class="tab-btn" onclick="switchTab('livelog', this)">Live Scan Status</button>
+    </div>
+
     <div id="tabContent"></div>
   </div>
 </div>
@@ -258,9 +296,23 @@
 let currentScanId = "";
 let currentData = null;
 let currentTab = "overview";
+let launcherMode = "web";
 let dirFilter = "ALL";
 let nucleiFilter = "ALL";
 let zapFilter = "ALL";
+
+function setLauncherMode(mode) {
+  launcherMode = mode;
+  document.getElementById("modeWebBtn").classList.toggle("active", mode === "web");
+  document.getElementById("modeMobileBtn").classList.toggle("active", mode === "mobile");
+  document.getElementById("webScanForm").style.display = mode === "web" ? "block" : "none";
+  document.getElementById("mobileScanForm").style.display = mode === "mobile" ? "block" : "none";
+}
+
+function triggerScan() {
+  if (launcherMode === "mobile") startMobileScan();
+  else startScan();
+}
 
 function toggleAuthFields() {
   const mode = document.getElementById("authModeSelect").value;
@@ -370,6 +422,8 @@ async function startScan() {
     open_api_file: document.getElementById("openapiInput").value.trim(),
     burp_proxy: document.getElementById("burpProxyInput").value.trim(),
     burp_report_file: document.getElementById("burpReportInput").value.trim(),
+    burp_api_url: document.getElementById("burpApiUrlInput").value.trim(),
+    burp_api_key: document.getElementById("burpApiKeyInput").value,
     auth_mode: authMode,
     auth_header: document.getElementById("authHeaderInput").value.trim(),
     login_url: document.getElementById("loginUrlInput").value.trim(),
@@ -388,6 +442,33 @@ async function startScan() {
   const out = await res.json();
   wasRunning = true;
   currentScanId = out.scan_id;
+  await loadScans();
+  await selectScan(out.scan_id, true);
+  pollStatus();
+}
+
+async function startMobileScan() {
+  const fileEl = document.getElementById("mobileFileInput");
+  if (!fileEl.files || !fileEl.files.length) {
+    alert("Select an .apk, .aab, or .ipa file first.");
+    return;
+  }
+  const fd = new FormData();
+  fd.append("file", fileEl.files[0]);
+  fd.append("mobsf_url", document.getElementById("mobsfUrlInput").value.trim());
+  fd.append("mobsf_api_key", document.getElementById("mobsfKeyInput").value.trim());
+  fd.append("ostorlab_api_key", document.getElementById("ostorlabKeyInput").value.trim());
+
+  const res = await fetch("/api/mobile/scan", { method: "POST", body: fd });
+  if (!res.ok) {
+    const err = await res.json();
+    alert(err.detail || "Failed to start mobile scan");
+    return;
+  }
+  const out = await res.json();
+  wasRunning = true;
+  currentScanId = out.scan_id;
+  currentTab = "mob_overview";
   await loadScans();
   await selectScan(out.scan_id, true);
   pollStatus();
@@ -445,7 +526,7 @@ async function loadScans() {
   list.innerHTML = scans.map(s => `
     <div class="scan-item ${s.scan_id === currentScanId ? 'active' : ''}" onclick="selectScan('${esc(s.scan_id)}')">
       <div style="min-width:0;flex:1;">
-        <div><strong>${esc(s.target_host)}</strong> <span class="muted">(${esc(s.auth_mode || 'none')})</span></div>
+        <div><span class="badge ${s.scan_type==='mobile'?'b-med':'b-low'}" style="margin-right:4px;">${esc((s.scan_type||'web').toUpperCase())}</span><strong>${esc(s.target_host)}</strong></div>
         <div class="muted">${esc(s.scan_id)} • ${s.docx_count} Word files</div>
       </div>
       <button type="button" class="scan-del-btn" title="Delete scan" onclick="deleteScan(event, '${esc(s.scan_id)}')">Delete</button>
@@ -461,9 +542,23 @@ async function selectScan(scanId, preserveTab = false) {
   const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}`);
   if (!res.ok) return;
   currentData = await res.json();
-  document.getElementById("activeTitle").textContent = `Target: ${currentData.target_host}`;
-  document.getElementById("activeSubtitle").textContent =
-    `Folder: ${scanId}  •  Web URL: ${currentData.meta?.base_url || 'N/A'}  •  Auth: ${currentData.meta?.auth_status || 'Blackbox'}`;
+  const isMobile = currentData.scan_type === "mobile" || Boolean(currentData.mobile);
+  document.getElementById("webTabs").style.display = isMobile ? "none" : "flex";
+  document.getElementById("mobileTabs").style.display = isMobile ? "flex" : "none";
+  if (isMobile && !currentTab.startsWith("mob_") && currentTab !== "livelog") {
+    currentTab = "mob_overview";
+    document.querySelectorAll("#mobileTabs .tab-btn").forEach((b, i) => b.classList.toggle("active", i === 0));
+  } else if (!isMobile && currentTab.startsWith("mob_")) {
+    currentTab = "overview";
+    document.querySelectorAll("#webTabs .tab-btn").forEach((b, i) => b.classList.toggle("active", i === 0));
+  }
+
+  document.getElementById("activeTitle").textContent = isMobile
+    ? `Mobile App: ${currentData.mobile?.app_info?.app_name || currentData.target_host}`
+    : `Target: ${currentData.target_host}`;
+  document.getElementById("activeSubtitle").textContent = isMobile
+    ? `Folder: ${scanId}  •  Platform: ${currentData.mobile?.app_info?.platform || 'Mobile'}  •  Package: ${currentData.target_host}`
+    : `Folder: ${scanId}  •  Web URL: ${currentData.meta?.base_url || 'N/A'}  •  Auth: ${currentData.meta?.auth_status || 'Blackbox'}`;
   document.getElementById("rebuildBtn").style.display = "inline-block";
   document.querySelectorAll(".scan-item").forEach(el => {
     el.classList.toggle("active", el.textContent.includes(scanId));
@@ -498,7 +593,91 @@ function renderTab() {
   const d = currentData;
   const wa = d.web_audit || {};
 
-  if (currentTab === "overview") {
+  if (currentTab === "mob_overview") {
+    const m = d.mobile || {};
+    const info = m.app_info || {};
+    const reportFiles = (d.docx_files || []).map(f => ({ name: f, label: "Microsoft Word Report" }))
+      .concat((d.pdf_files || []).map(f => ({ name: f, label: "Official MobSF PDF Report" })));
+    const dlCards = reportFiles.map(rf => `
+      <div class="dl-card">
+        <div>
+          <div style="font-size:13px;font-weight:600;">${esc(rf.name)}</div>
+          <div class="muted">${esc(rf.label)}</div>
+        </div>
+        <a href="/api/scans/${encodeURIComponent(currentScanId)}/download/${encodeURIComponent(rf.name)}">Download</a>
+      </div>
+    `).join("") || `<div class="muted">Scanning... reports will appear automatically as stages finish.</div>`;
+
+    container.innerHTML = `
+      <div class="kpis">
+        <div class="kpi"><div class="num">${m.security_score ?? '-'} / 100</div><div class="lbl">Security Score</div></div>
+        <div class="kpi"><div class="num">${(m.manifest_findings || []).length}</div><div class="lbl">Manifest / ATS Findings</div></div>
+        <div class="kpi"><div class="num">${(m.mobsfscan_findings || []).length}</div><div class="lbl">MobSFScan SAST Issues</div></div>
+        <div class="kpi"><div class="num">${(m.secrets || []).length}</div><div class="lbl">Secrets / Keys Found</div></div>
+        <div class="kpi"><div class="num">${(m.urls_endpoints || []).length}</div><div class="lbl">Extracted APIs / URLs</div></div>
+        <div class="kpi"><div class="num">${(m.permissions || []).length}</div><div class="lbl">App Permissions</div></div>
+      </div>
+      <h3>App Details</h3>
+      <table><tbody>
+        <tr><th>App Name</th><td>${esc(info.app_name || '-')}</td><th>Package / Bundle ID</th><td>${esc(info.package || '-')}</td></tr>
+        <tr><th>Platform</th><td>${esc(info.platform || '-')}</td><th>Version</th><td>${esc(info.version_name || '-')} (${esc(info.version_code || '-')})</td></tr>
+        <tr><th>Min / Target SDK</th><td>${esc(info.min_sdk || '-')} / ${esc(info.target_sdk || '-')}</td><th>SHA-256</th><td><code>${esc(info.sha256 || '-')}</code></td></tr>
+      </tbody></table>
+      <h3 style="margin-top:16px;">Generated Mobile Reports (.docx / .pdf)</h3>
+      <div class="dl-grid">${dlCards}</div>
+    `;
+  } else if (currentTab === "mob_manifest") {
+    const m = d.mobile || {};
+    const fRows = (m.manifest_findings || []).map(f =>
+      `<tr><td>${sevBadge(f.severity)}</td><td><strong>${esc(f.title)}</strong></td><td>${esc(f.detail)}</td></tr>`
+    ).join("") || `<tr><td colspan="3" class="muted">No Manifest / ATS security issues flagged.</td></tr>`;
+    const pRows = (m.permissions || []).map(p =>
+      `<tr><td>${p.level==='DANGEROUS'?`<span class="badge b-high">${esc(p.level)}</span>`:`<span class="badge b-low">${esc(p.level)}</span>`}</td><td><code>${esc(p.permission)}</code></td></tr>`
+    ).join("") || `<tr><td colspan="2" class="muted">No permissions recorded.</td></tr>`;
+    container.innerHTML = `
+      <h3>Manifest / Info.plist &amp; Binary Configuration Findings</h3>
+      <table><thead><tr><th>Severity</th><th>Finding</th><th>Detail</th></tr></thead><tbody>${fRows}</tbody></table>
+      <h3 style="margin-top:18px;">Permissions (${(m.permissions || []).length})</h3>
+      <table><thead><tr><th>Level</th><th>Permission</th></tr></thead><tbody>${pRows}</tbody></table>
+    `;
+  } else if (currentTab === "mob_sast") {
+    const m = d.mobile || {};
+    const rows = (m.mobsfscan_findings || []).map(f =>
+      `<tr><td>${sevBadge(f.severity)}</td><td><strong>${esc(f.rule)}</strong><div class="muted">${esc(f.masvs)} ${esc(f.cwe)}</div></td><td>${esc(f.description)}</td><td>${esc(f.occurrences)}</td><td><code>${esc(f.locations)}</code></td></tr>`
+    ).join("") || `<tr><td colspan="5" class="muted">No MobSFScan SAST findings recorded.</td></tr>`;
+    container.innerHTML = `<table><thead><tr><th>Severity</th><th>Rule / MASVS</th><th>Description</th><th>Count</th><th>Locations</th></tr></thead><tbody>${rows}</tbody></table>`;
+  } else if (currentTab === "mob_secrets") {
+    const m = d.mobile || {};
+    const sRows = (m.secrets || []).map(s =>
+      `<tr><td><span class="badge b-high">${esc(s.type)}</span></td><td>${esc(s.location)}</td><td><code>${esc(s.masked_value)}</code></td><td><code>${esc(s.context)}</code></td></tr>`
+    ).join("") || `<tr><td colspan="4" class="muted">No hardcoded secrets detected.</td></tr>`;
+    const uRows = (m.urls_endpoints || []).map((u, idx) =>
+      `<tr><td>${idx+1}</td><td><code>${esc(u)}</code></td></tr>`
+    ).join("") || `<tr><td colspan="2" class="muted">No APIs / URLs extracted.</td></tr>`;
+    container.innerHTML = `
+      <h3>Hardcoded Secrets, Tokens &amp; DB Strings (Masked)</h3>
+      <table><thead><tr><th>Type</th><th>File</th><th>Masked Value</th><th>Context</th></tr></thead><tbody>${sRows}</tbody></table>
+      <h3 style="margin-top:18px;">Extracted URLs &amp; Mobile API Endpoints (${(m.urls_endpoints || []).length})</h3>
+      <table><thead><tr><th>#</th><th>URL / Endpoint</th></tr></thead><tbody>${uRows}</tbody></table>
+    `;
+  } else if (currentTab === "mob_external") {
+    const m = d.mobile || {};
+    const ms = m.mobsf_server || {};
+    const ox = m.ostorlab || {};
+    container.innerHTML = `
+      <h3>Official MobSF Server Integration</h3>
+      <table><tbody>
+        <tr><th>Status</th><td>${esc(ms.status || '-')}</td></tr>
+        <tr><th>App Hash</th><td><code>${esc(ms.hash || '-')}</code></td></tr>
+        <tr><th>MobSF PDF Report</th><td>${ms.pdf_saved ? 'Saved (download on Mobile Overview tab)' : 'Not downloaded'}</td></tr>
+      </tbody></table>
+      <h3 style="margin-top:18px;">Ostorlab CLI Integration</h3>
+      <table><tbody>
+        <tr><th>Status</th><td>${esc(ox.status || '-')}</td></tr>
+      </tbody></table>
+      ${ox.output_excerpt ? `<div class="log-box" style="height:260px;">${esc(ox.output_excerpt)}</div>` : ""}
+    `;
+  } else if (currentTab === "overview") {
     const docxCards = (d.docx_files || []).map(f => `
       <div class="dl-card">
         <div>

@@ -108,9 +108,26 @@ Open a new PowerShell window inside the repository folder:
 # 6. Greybox API + Web scan with Bearer token & OpenAPI spec
 .\run-scan.ps1 -Target "https://api.example.com" -AuthMode header -AuthHeader "Authorization: Bearer YOUR_TOKEN" -OpenApiFile ".\openapi.yaml"
 
-# 7. Forward Nuclei/Wapiti through Burp Proxy and/or import Burp XML report
+# 7. Forward Nuclei/Wapiti through Burp Proxy, trigger Burp Pro REST API, and/or import Burp XML report
 .\run-scan.ps1 -Target "http://localhost:3000" -BurpProxy "http://127.0.0.1:8081" -BurpReportFile ".\burp.xml"
+.\run-scan.ps1 -Target "http://localhost:3000" -BurpApiUrl "http://127.0.0.1:1337" -BurpApiKey "YOUR_BURP_PRO_KEY"
+
+# 8. Scan an Android (.apk/.aab) or iOS (.ipa) mobile app via CLI
+python .\modules\mobile_scanner.py --file "C:\path\to\app.apk" --report-dir ".\reports\mobile_app"
 ```
+
+---
+
+## Mobile Application Security Scanning (`.apk` / `.aab` / `.ipa`)
+
+In the Web UI, switch the top mode button to **`Mobile App Scan (.apk / .ipa)`** and upload your app binary:
+* **Built-in Local Pipeline (Zero Docker Required):**
+  * **Android (`.apk` / `.aab`):** Androguard (Manifest flags, signing certs, permissions, exported components) + **JADX** decompiler + **MobSFScan** (MobSF's official SAST rules) + **APKLeaks** (secrets, tokens, API endpoints) + deep code/URL audit.
+  * **iOS (`.ipa`):** `Info.plist` / App Transport Security (`NSAllowsArbitraryLoads`) / URL Schemes / Provisioning (`get-task-allow`) + **MobSFScan (iOS)** + Mach-O binary strings secret & API extraction.
+* **Optional Official MobSF Server & Ostorlab:**
+  * Enter a running **MobSF Server URL + API Key** (e.g., `http://127.0.0.1:8000`) to also upload, scan, and download the official **`MobSF_Official_Report.pdf`** + JSON.
+  * Enter an **Ostorlab Cloud API Key** (or run with Docker) to trigger **Ostorlab (`oxo`)** scans.
+* **Generated Mobile Reports:** `00_Mobile_MobSF_Report.docx`, `01_MobSFScan_Code_SAST_Report.docx`, `02_APKLeaks_Secrets_Endpoints_Report.docx` (+ `MobSF_Official_Report.pdf` when connected to MobSF Server).
 
 ---
 

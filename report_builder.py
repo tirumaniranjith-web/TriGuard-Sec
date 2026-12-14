@@ -398,23 +398,40 @@ def parse_wapiti(report_dir: Path) -> list[dict[str, str]]:
 
 
 def parse_burp(report_dir: Path) -> list[dict[str, str]]:
-    burp_path = report_dir / "burp-report.xml"
     findings: list[dict[str, str]] = []
-    if not burp_path.exists():
-        return findings
-    try:
-        root = ET.parse(burp_path).getroot()
-        for iss in root.findall(".//issue"):
-            findings.append({
-                "severity": clean_text(iss.findtext("severity", "Information")).upper(),
-                "confidence": clean_text(iss.findtext("confidence", "")),
-                "name": clean_text(iss.findtext("name", "")),
-                "host": clean_text(iss.findtext("host", "")),
-                "path": clean_text(iss.findtext("path", "")),
-                "remediation": clean_text(iss.findtext("remediationBackground", "") or iss.findtext("issueDetail", "")),
-            })
-    except Exception:
-        pass
+    burp_path = report_dir / "burp-report.xml"
+    if burp_path.exists():
+        try:
+            root = ET.parse(burp_path).getroot()
+            for iss in root.findall(".//issue"):
+                findings.append({
+                    "severity": clean_text(iss.findtext("severity", "Information")).upper(),
+                    "confidence": clean_text(iss.findtext("confidence", "")),
+                    "name": clean_text(iss.findtext("name", "")),
+                    "host": clean_text(iss.findtext("host", "")),
+                    "path": clean_text(iss.findtext("path", "")),
+                    "remediation": clean_text(iss.findtext("remediationBackground", "") or iss.findtext("issueDetail", "")),
+                })
+        except Exception:
+            pass
+
+    burp_api = report_dir / "burp-api-report.json"
+    if burp_api.exists():
+        try:
+            bdata = json.loads(burp_api.read_text(encoding="utf-8", errors="replace"))
+            for iss in bdata.get("issue_events") or []:
+                issue = iss.get("issue") or {}
+                findings.append({
+                    "severity": str(issue.get("severity", "info")).upper(),
+                    "confidence": str(issue.get("confidence", "")),
+                    "name": clean_text(issue.get("name", "")),
+                    "host": str(issue.get("origin", "")),
+                    "path": str(issue.get("path", "")),
+                    "remediation": clean_text(issue.get("description", "")),
+                })
+        except Exception:
+            pass
+
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f["severity"].lower(), 9), f["name"]))
     return findings
 
@@ -463,6 +480,22 @@ def collect_scan_data(report_dir: Path, target_host: str = "") -> dict[str, Any]
         target_host = meta.get("target_host", "")
         if not target_host and "_" in report_dir.name:
             target_host = report_dir.name.split("_", 1)[1]
+
+    if meta.get("scan_type") == "mobile" or (report_dir / "mobile-report.json").exists():
+        mob_path = report_dir / "mobile-report.json"
+        mob_data = {}
+        if mob_path.exists():
+            try:
+                mob_data = json.loads(mob_path.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                mob_data = {}
+        return {
+            "meta": meta,
+            "scan_type": "mobile",
+            "target_host": target_host or meta.get("target_host", "mobile"),
+            "report_dir": str(report_dir),
+            "mobile": mob_data,
+        }
 
     nmap_data = parse_nmap(report_dir)
     ffuf_data = parse_ffuf(report_dir, target_host)
@@ -834,8 +867,8 @@ def generate_all_docx(report_dir: Path, target_host: str = "") -> list[str]:
     srv_doc.save(srv_out)
     generated.append(srv_out.name)
 
-    # 8. Wapiti Report (if Wapiti ran)
-    if data["wapiti"]:
+    # 8. Wapiti Report (whenever Wapiti ran)
+    if data["wapiti"] or (report_dir / "wapiti-report.json").exists():
         wap_doc = _new_doc(
             f"Wapiti Web Application Vulnerability Report — {host}",
             f"Target URL: {web_url}  |  Findings: {len(data['wapiti'])}",
@@ -944,11 +977,135 @@ def generate_all_docx(report_dir: Path, target_host: str = "") -> list[str]:
     return generated
 
 
+def generate_mobile_docx(report_dir: Path) -> list[str]:
+    """Generate MobSF-style Word (.docx) reports for Android APK / iOS IPA scans."""
+    mob_path = report_dir / "mobile-report.json"
+    if not mob_path.exists():
+        return []
+
+    mob = json.loads(mob_path.read_text(encoding="utf-8", errors="replace"))
+    info = mob.get("app_info") or {}
+    app_name = info.get("app_name") or info.get("file_name") or "MobileApp"
+    pkg = info.get("package") or "-"
+    score = mob.get("security_score", 0)
+    platform = info.get("platform", "Android")
+    generated: list[str] = []
+
+    # 1. MobSF-Style Executive Mobile Security Report
+    m_doc = _new_doc(
+        f"MobSF-Style Mobile Security Report — {app_name}",
+        f"Platform: {platform}  |  Package/Bundle: {pkg}  |  Version: {info.get('version_name','-')}  |  Security Score: {score}/100",
+    )
+
+    m_doc.add_heading("1. Application Metadata & Hashes", level=1)
+    meta_rows = [
+        ["App Name", str(info.get("app_name", "-"))],
+        ["Package / Bundle ID", str(pkg)],
+        ["Version / Build", f"{info.get('version_name','-')} ({info.get('version_code','-')})"],
+        ["Min / Target SDK", f"{info.get('min_sdk','-')} / {info.get('target_sdk','-')}"],
+        ["Security Score", f"{score} / 100"],
+        ["MD5", str(info.get("md5", "-"))],
+        ["SHA-256", str(info.get("sha256", "-"))],
+        ["Official MobSF Server", str((mob.get("mobsf_server") or {}).get("status", "-"))],
+        ["Ostorlab CLI", str((mob.get("ostorlab") or {}).get("status", "-"))],
+    ]
+    _add_styled_table(m_doc, ["Property", "Value"], meta_rows, [2.2, 4.8])
+
+    m_doc.add_heading("2. Manifest / Info.plist & Configuration Findings", level=1)
+    _add_styled_table(
+        m_doc,
+        ["Severity", "Finding", "Detail"],
+        [[f["severity"], f["title"], f["detail"]] for f in mob.get("manifest_findings", [])],
+        [0.9, 2.5, 3.6],
+    )
+
+    m_doc.add_heading("3. Permissions Analysis", level=1)
+    _add_styled_table(
+        m_doc,
+        ["Risk Level", "Permission"],
+        [[p["level"], p["permission"]] for p in mob.get("permissions", [])],
+        [1.4, 5.6],
+    )
+
+    if mob.get("certificates"):
+        m_doc.add_heading("4. Signing Certificates", level=1)
+        _add_styled_table(
+            m_doc,
+            ["Subject", "Issuer", "v1 / v2 / v3"],
+            [[c["subject"], c["issuer"], f"{c['v1']} / {c['v2']} / {c['v3']}"] for c in mob["certificates"]],
+            [2.8, 2.8, 1.4],
+        )
+
+    m_doc.add_heading("5. MobSFScan Code SAST Summary", level=1)
+    _add_styled_table(
+        m_doc,
+        ["Severity", "Rule", "MASVS / CWE", "Count", "Sample Locations"],
+        [[f["severity"], f["description"][:140], f"{f['masvs']} {f['cwe']}".strip(), f["occurrences"], f["locations"]] for f in mob.get("mobsfscan_findings", [])],
+        [0.8, 2.2, 1.3, 0.6, 2.1],
+    )
+
+    m_doc.add_heading("6. Hardcoded Secrets, Keys & API Endpoints (Masked)", level=1)
+    _add_styled_table(
+        m_doc,
+        ["Type", "Location", "Masked Value", "Context"],
+        [[s["type"], s["location"], s["masked_value"], s["context"]] for s in mob.get("secrets", [])],
+        [1.4, 1.8, 1.4, 2.4],
+    )
+    out0 = report_dir / "00_Mobile_MobSF_Report.docx"
+    m_doc.save(out0)
+    generated.append(out0.name)
+
+    # 2. Dedicated MobSFScan Code SAST Report
+    sast_doc = _new_doc(
+        f"MobSFScan Code SAST Report — {app_name}",
+        f"Package: {pkg}  |  Total Rules Triggered: {len(mob.get('mobsfscan_findings', []))}",
+    )
+    _add_styled_table(
+        sast_doc,
+        ["Severity", "Rule ID", "Description", "CWE / MASVS", "Occurrences", "Locations"],
+        [[f["severity"], f["rule"], f["description"], f"{f['cwe']} / {f['masvs']}", f["occurrences"], f["locations"]] for f in mob.get("mobsfscan_findings", [])],
+        [0.7, 1.2, 2.0, 1.1, 0.6, 1.4],
+    )
+    out1 = report_dir / "01_MobSFScan_Code_SAST_Report.docx"
+    sast_doc.save(out1)
+    generated.append(out1.name)
+
+    # 3. Dedicated APKLeaks / Secrets & API Endpoints Report
+    sec_doc = _new_doc(
+        f"APKLeaks Secrets & Mobile API Endpoints — {app_name}",
+        f"Package: {pkg}  |  Secrets Found: {len(mob.get('secrets', []))}  |  Extracted URLs/Endpoints: {len(mob.get('urls_endpoints', []))}",
+    )
+    sec_doc.add_heading("1. Hardcoded Secrets, Tokens & DB Strings (Masked)", level=1)
+    _add_styled_table(
+        sec_doc,
+        ["Type", "File / Location", "Masked Value", "Context"],
+        [[s["type"], s["location"], s["masked_value"], s["context"]] for s in mob.get("secrets", [])],
+        [1.4, 1.8, 1.4, 2.4],
+    )
+    sec_doc.add_heading("2. Extracted URLs & API Endpoints", level=1)
+    _add_styled_table(
+        sec_doc,
+        ["#", "URL / Endpoint"],
+        [[str(i), u] for i, u in enumerate(mob.get("urls_endpoints", []), start=1)],
+        [0.6, 6.4],
+    )
+    out2 = report_dir / "02_APKLeaks_Secrets_Endpoints_Report.docx"
+    sec_doc.save(out2)
+    generated.append(out2.name)
+
+    parsed_payload = collect_scan_data(report_dir, pkg)
+    (report_dir / "parsed-summary.json").write_text(json.dumps(parsed_payload, indent=2), encoding="utf-8")
+    return generated
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: python report_builder.py <report_dir> [target_host]")
         sys.exit(1)
     rdir = Path(sys.argv[1])
-    thost = sys.argv[2] if len(sys.argv) > 2 else ""
-    files = generate_all_docx(rdir, thost)
+    if (rdir / "mobile-report.json").exists():
+        files = generate_mobile_docx(rdir)
+    else:
+        thost = sys.argv[2] if len(sys.argv) > 2 else ""
+        files = generate_all_docx(rdir, thost)
     print("Generated Word reports:", ", ".join(files))

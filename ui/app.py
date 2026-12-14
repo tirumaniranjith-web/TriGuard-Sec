@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
@@ -52,6 +52,8 @@ class ScanRequest(BaseModel):
     open_api_file: str = ""
     burp_proxy: str = ""
     burp_report_file: str = ""
+    burp_api_url: str = ""
+    burp_api_key: str = ""
     auth_mode: str = "none"  # none | header | cookie | form
     auth_header: str = ""
     login_url: str = ""
@@ -144,6 +146,10 @@ def start_scan(req: ScanRequest) -> dict[str, Any]:
             cmd.extend(["-BurpProxy", req.burp_proxy.strip()])
         if req.burp_report_file.strip():
             cmd.extend(["-BurpReportFile", req.burp_report_file.strip()])
+        if req.burp_api_url.strip():
+            cmd.extend(["-BurpApiUrl", req.burp_api_url.strip()])
+        if req.burp_api_key.strip():
+            cmd.extend(["-BurpApiKey", req.burp_api_key.strip()])
         if req.auth_header.strip():
             cmd.extend(["-AuthHeader", req.auth_header.strip()])
         if auth_mode == "form":
@@ -180,6 +186,73 @@ def start_scan(req: ScanRequest) -> dict[str, Any]:
         return {"scan_id": scan_id, "status": "started"}
 
 
+@app.post("/api/mobile/scan")
+async def start_mobile_scan(
+    file: UploadFile = File(...),
+    mobsf_url: str = Form(""),
+    mobsf_api_key: str = Form(""),
+    ostorlab_api_key: str = Form(""),
+) -> dict[str, Any]:
+    filename = Path(file.filename or "app.apk").name
+    ext = Path(filename).suffix.lower()
+    if ext not in {".apk", ".aab", ".ipa"}:
+        raise HTTPException(status_code=400, detail="Only .apk, .aab, or .ipa files are supported.")
+
+    with _scan_lock:
+        if _active_scan["running"]:
+            raise HTTPException(status_code=409, detail="A scan is already running. Stop it first or wait.")
+
+        safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(filename).stem) or "mobile"
+        scan_id = f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{safe_name}"
+        out_dir = REPORTS_DIR / scan_id
+        upload_dir = out_dir / "uploaded"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        dest_file = upload_dir / re.sub(r"[^a-zA-Z0-9._-]", "_", filename)
+
+        with dest_file.open("wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+
+        cmd = [
+            sys.executable,
+            str(BASE_DIR / "modules" / "mobile_scanner.py"),
+            "--file", str(dest_file),
+            "--report-dir", str(out_dir),
+        ]
+        if mobsf_url.strip():
+            cmd.extend(["--mobsf-url", mobsf_url.strip()])
+        if mobsf_api_key.strip():
+            cmd.extend(["--mobsf-api-key", mobsf_api_key.strip()])
+        if ostorlab_api_key.strip():
+            cmd.extend(["--ostorlab-api-key", ostorlab_api_key.strip()])
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(BASE_DIR),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        _active_scan.update({
+            "running": True,
+            "scan_id": scan_id,
+            "target": filename,
+            "pid": proc.pid,
+            "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "exit_code": None,
+            "log_lines": [f"Started Mobile Security Scan ({ext}) for {filename}"],
+            "proc": proc,
+        })
+        t = threading.Thread(target=_reader_thread, args=(proc, scan_id), daemon=True)
+        t.start()
+        return {"scan_id": scan_id, "status": "started"}
+
+
 @app.post("/api/scans/stop")
 def stop_scan() -> dict[str, Any]:
     with _scan_lock:
@@ -211,6 +284,7 @@ def list_scans() -> list[dict[str, Any]]:
         docx_files = sorted(f.name for f in entry.glob("*.docx"))
         scans.append({
             "scan_id": entry.name,
+            "scan_type": meta.get("scan_type") or ("mobile" if (entry / "mobile-report.json").exists() else "web"),
             "target_host": meta.get("target_host") or (entry.name.split("_", 1)[1] if "_" in entry.name else entry.name),
             "target_input": meta.get("target_input") or meta.get("base_url") or meta.get("target_host") or "",
             "base_url": meta.get("base_url") or "",
@@ -244,13 +318,17 @@ def get_scan_details(scan_id: str) -> dict[str, Any]:
         data = report_builder.collect_scan_data(scan_dir)
 
     data["docx_files"] = sorted(f.name for f in scan_dir.glob("*.docx"))
+    data["pdf_files"] = sorted(f.name for f in scan_dir.glob("*.pdf"))
     return data
 
 
 @app.post("/api/scans/{scan_id}/rebuild-docx")
 def rebuild_docx(scan_id: str) -> dict[str, Any]:
     scan_dir = _safe_scan_dir(scan_id)
-    files = report_builder.generate_all_docx(scan_dir)
+    if (scan_dir / "mobile-report.json").exists():
+        files = report_builder.generate_mobile_docx(scan_dir)
+    else:
+        files = report_builder.generate_all_docx(scan_dir)
     return {"generated": files}
 
 

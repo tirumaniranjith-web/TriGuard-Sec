@@ -25,6 +25,10 @@ param(
 
     [string]$BurpReportFile = "",
 
+    [string]$BurpApiUrl = "",
+
+    [string]$BurpApiKey = "",
+
     [ValidateSet("none", "header", "cookie", "form")]
     [string]$AuthMode = "none",
 
@@ -502,11 +506,18 @@ if ((Use-Tool "zap") -and $baseUrl -and (Test-Path $zapCli)) {
     $escapedReportDir = $reportDir.Replace("\", "\\")
     $activeJob = if ($PassiveOnly) { "" } else {
 @"
+  - type: "activeScan-policy"
+    parameters:
+      name: "RK-Deep-Policy"
+    policyDefinition:
+      defaultStrength: "high"
+      defaultThreshold: "low"
   - type: "activeScan"
     parameters:
       context: "TargetContext"
+      policy: "RK-Deep-Policy"
       maxRuleDurationInMins: 5
-      maxScanDurationInMins: 20
+      maxScanDurationInMins: 25
       threadPerHost: 4
       handleAntiCSRFTokens: true
 "@
@@ -654,6 +665,30 @@ if ((Use-Tool "wapiti") -and $baseUrl -and $wapiti) {
 
 if ($BurpReportFile -and (Test-Path $BurpReportFile)) {
     Copy-Item $BurpReportFile (Join-Path $reportDir "burp-report.xml") -Force
+}
+
+if ($BurpApiUrl -and $baseUrl) {
+    Write-Host "`n[7b/9] Triggering Burp Suite Pro REST API Scan at $BurpApiUrl..." -ForegroundColor Yellow
+    try {
+        $burpBase = $BurpApiUrl.TrimEnd('/')
+        $burpKeyPart = if ($BurpApiKey) { "/$BurpApiKey" } else { "" }
+        $scanReq = @{ urls = @($baseUrl) } | ConvertTo-Json
+        $resp = Invoke-WebRequest -Uri "$burpBase$burpKeyPart/v0.1/scan" -Method Post -Body $scanReq -ContentType "application/json" -UseBasicParsing -TimeoutSec 30
+        $loc = $resp.Headers["Location"]
+        if ($loc) {
+            $taskUrl = if ($loc -match '^https?://') { $loc } else { "$burpBase$burpKeyPart/v0.1/scan/$loc" }
+            for ($i = 0; $i -lt 60; $i++) {
+                Start-Sleep -Seconds 5
+                $st = Invoke-RestMethod -Uri $taskUrl -TimeoutSec 15
+                if ($st.scan_status -in @("succeeded", "failed", "cancelled")) {
+                    $st | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $reportDir "burp-api-report.json") -Encoding UTF8
+                    break
+                }
+            }
+        }
+    } catch {
+        Write-Warning "Burp Pro REST API call failed: $_"
+    }
 }
 
 # ==============================================================================

@@ -104,14 +104,21 @@ java %jvmopts% -jar "%ZAP_JAR%" %*
 "@
 Set-Content -Path (Join-Path $toolsDir "zap-cli.cmd") -Value $zapWrapper -Encoding ASCII
 
-# 4. Install Python (if needed) & OWASP OFFAT
+# 3b. Install JADX (APK decompiler)
+$jadxDir = Join-Path $toolsDir "jadx"
+if (-not (Test-Path (Join-Path $jadxDir "bin\jadx.bat"))) {
+    Install-GitHubZip "skylot/jadx" "^jadx-[0-9.]+\.zip$" $jadxDir
+}
+Add-UserPath (Join-Path $jadxDir "bin")
+
+# 4. Install Python (if needed) & Web + Mobile Security Packages
 if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
     Write-Host "Installing Python 3 via winget..." -ForegroundColor Yellow
     winget install --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
 }
 if (Get-Command pip -ErrorAction SilentlyContinue) {
-    Write-Host "Installing/updating OWASP OFFAT, Wapiti3, python-docx, and Web UI dependencies..." -ForegroundColor Yellow
-    pip install --upgrade offat wapiti3 python-docx fastapi uvicorn
+    Write-Host "Installing/updating Web & Mobile security packages..." -ForegroundColor Yellow
+    pip install --upgrade offat wapiti3 python-docx fastapi uvicorn python-multipart mobsfscan apkleaks androguard ostorlab
     $pyScripts = & python -c "import sysconfig; print(sysconfig.get_path('scripts', 'nt_user'))" 2>$null
     if ($pyScripts) { Add-UserPath $pyScripts.Trim() }
 } else {
