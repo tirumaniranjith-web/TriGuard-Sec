@@ -13,11 +13,13 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-
 from urllib.parse import urlparse
+
+import httpx
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
@@ -560,6 +562,174 @@ def get_screenshot(scan_id: str, filename: str) -> FileResponse:
     if not fpath.is_file():
         raise HTTPException(status_code=404, detail="Screenshot not found")
     return FileResponse(path=fpath, media_type="image/png")
+
+
+_CVE_CACHE: dict[str, Any] = {"fetched_at": 0.0, "kev_list": [], "kev_map": {}}
+
+CWE_DEFENSE_HINTS: dict[str, str] = {
+    "CWE-79": "Improper Neutralization of Input During Web Page Generation (XSS): Apply context-aware output encoding, enforce strict Content-Security-Policy (CSP), and sanitize HTML.",
+    "CWE-89": "Improper Neutralization of Special Elements in SQL Commands (SQLi): Replace string concatenation with parameterized queries / prepared statements and least-privilege DB accounts.",
+    "CWE-78": "OS Command Injection: Avoid shell execution APIs with untrusted input; use parameterized process APIs and strict allowlists.",
+    "CWE-22": "Path Traversal: Canonicalize file paths and enforce containment within an allowlisted base directory.",
+    "CWE-287": "Improper Authentication: Enforce MFA, signed/expiring session tokens, server-side authorization checks, and eliminate bypassable auth paths.",
+    "CWE-522": "Insufficiently Protected Credentials: Remove hard-coded/default credentials and store secrets in a vault/environment secret manager.",
+    "CWE-502": "Deserialization of Untrusted Data: Avoid unsafe binary/object deserializers on untrusted input; use strict JSON schemas instead.",
+    "CWE-918": "Server-Side Request Forgery (SSRF): Restrict outbound server requests via explicit domain/IP allowlists and block access to cloud metadata IPs.",
+    "CWE-94": "Improper Control of Generation of Code: Eliminate dynamic eval/code-execution of user-supplied strings.",
+    "CWE-787": "Out-of-bounds Write / Memory Corruption: Upgrade to patched vendor binaries and enable ASLR, DEP/NX, CFG, and stack cookies.",
+    "CWE-416": "Use After Free: Upgrade affected runtime/binaries to patched vendor releases and verify compiler memory mitigations.",
+}
+
+
+def _load_kev_cache() -> dict[str, Any]:
+    now = time.time()
+    if _CVE_CACHE["kev_list"] and (now - _CVE_CACHE["fetched_at"] < 1800):
+        return _CVE_CACHE
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            r = client.get("https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json")
+            r.raise_for_status()
+            vulns = r.json().get("vulnerabilities", [])
+        sorted_v = sorted(vulns, key=lambda x: str(x.get("dateAdded", "")), reverse=True)
+        kev_map = {str(v.get("cveID", "")).upper(): v for v in sorted_v if v.get("cveID")}
+        _CVE_CACHE.update({"fetched_at": now, "kev_list": sorted_v[:20], "kev_map": kev_map})
+    except Exception:
+        pass
+    return _CVE_CACHE
+
+
+@app.get("/api/cve/feed")
+def get_cve_feed() -> dict[str, Any]:
+    cache = _load_kev_cache()
+    items = [
+        {
+            "cve_id": v.get("cveID", ""),
+            "vendor": v.get("vendorProject", ""),
+            "product": v.get("product", ""),
+            "title": v.get("vulnerabilityName", ""),
+            "date_added": v.get("dateAdded", ""),
+            "required_action": v.get("requiredAction", ""),
+            "cwes": v.get("cwes", []),
+        }
+        for v in cache.get("kev_list", [])
+    ]
+    return {"latest_cves": items, "source": "CISA KEV"}
+
+
+@app.get("/api/cve/lookup/{cve_id}")
+def lookup_cve_advisory(cve_id: str) -> dict[str, Any]:
+    cid = cve_id.strip().upper()
+    if not re.match(r"^CVE-\d{4}-\d{4,}$", cid):
+        raise HTTPException(status_code=400, detail="Enter a valid CVE ID like CVE-2024-3094.")
+
+    cache = _load_kev_cache()
+    kev = cache.get("kev_map", {}).get(cid)
+    nvd_cve: dict[str, Any] = {}
+    mitre_cve: dict[str, Any] = {}
+    hdrs = {"User-Agent": "TriGuard-Sec/1.0"}
+    try:
+        with httpx.Client(timeout=8.0, headers=hdrs) as client:
+            resp = client.get("https://services.nvd.nist.gov/rest/json/cves/2.0", params={"cveId": cid})
+            if resp.status_code == 200:
+                vulns = resp.json().get("vulnerabilities") or []
+                if vulns:
+                    nvd_cve = vulns[0].get("cve") or {}
+    except Exception:
+        pass
+
+    if not nvd_cve:
+        try:
+            with httpx.Client(timeout=8.0, headers=hdrs) as client:
+                mr = client.get(f"https://cveawg.mitre.org/api/cve/{cid}")
+                if mr.status_code == 200:
+                    mitre_cve = mr.json()
+        except Exception:
+            pass
+
+    if not nvd_cve and not mitre_cve and not kev:
+        raise HTTPException(status_code=404, detail=f"{cid} not found in NVD, MITRE CVE, or CISA KEV.")
+
+    cna = (mitre_cve.get("containers") or {}).get("cna") or {}
+
+    # Description / Root cause
+    desc = ""
+    for d in (nvd_cve.get("descriptions") or cna.get("descriptions") or []):
+        if str(d.get("lang", "")).startswith("en"):
+            desc = d.get("value", "")
+            break
+    if not desc and kev:
+        desc = kev.get("shortDescription", "")
+
+    # CVSS score & severity
+    cvss_score = None
+    severity = "UNKNOWN"
+    cvss_vector = ""
+    metrics = nvd_cve.get("metrics") or {}
+    for key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV40", "cvssMetricV2"):
+        mlist = metrics.get(key) or []
+        if mlist:
+            cdata = mlist[0].get("cvssData") or {}
+            cvss_score = cdata.get("baseScore")
+            severity = str(mlist[0].get("baseSeverity") or cdata.get("baseSeverity") or "UNKNOWN").upper()
+            cvss_vector = str(cdata.get("vectorString", ""))
+            break
+    if cvss_score is None and cna.get("metrics"):
+        for cm in cna.get("metrics") or []:
+            for mk in ("cvssV3_1", "cvssV3_0", "cvssV4_0"):
+                if mk in cm:
+                    cdata = cm[mk]
+                    cvss_score = cdata.get("baseScore")
+                    severity = str(cdata.get("baseSeverity") or "UNKNOWN").upper()
+                    cvss_vector = str(cdata.get("vectorString", ""))
+                    break
+            if cvss_score is not None:
+                break
+
+    # CWEs
+    cwes: list[str] = []
+    for w in nvd_cve.get("weaknesses") or []:
+        for wd in w.get("description") or []:
+            val = str(wd.get("value", ""))
+            if val.startswith("CWE-") and val not in cwes:
+                cwes.append(val)
+    for pt in cna.get("problemTypes") or []:
+        for pd in pt.get("descriptions") or []:
+            cid_w = str(pd.get("cweId") or "")
+            if cid_w.startswith("CWE-") and cid_w not in cwes:
+                cwes.append(cid_w)
+    if kev:
+        for kc in kev.get("cwes") or []:
+            if kc not in cwes:
+                cwes.append(kc)
+
+    cwe_guidance = [f"{c}: {CWE_DEFENSE_HINTS[c]}" for c in cwes if c in CWE_DEFENSE_HINTS]
+    refs = [r.get("url") for r in (nvd_cve.get("references") or cna.get("references") or []) if r.get("url")][:6]
+    if kev and kev.get("notes") and kev["notes"] not in refs:
+        refs.insert(0, kev["notes"])
+
+    remediation_steps = [
+        f"1. Asset & Version Check: Verify whether any host or application in your Software & Versions inventory runs the affected component described above.",
+        f"2. Apply Vendor Patch: {(kev or {}).get('requiredAction') or 'Upgrade to the fixed vendor release referenced in the official advisories below.'}",
+        "3. Validate Remediation Safely: Re-run a passive version/Nuclei/header verification scan after patching to confirm the vulnerable version is no longer exposed.",
+        "4. Defense-in-Depth: Restrict network exposure via firewall/WAF rules, enforce least-privilege access, and monitor logs for anomalous requests.",
+    ]
+
+    pub_date = (nvd_cve.get("published") or (mitre_cve.get("cveMetadata") or {}).get("datePublished") or "")[:10] or (kev or {}).get("dateAdded", "-")
+    return {
+        "cve_id": cid,
+        "published": pub_date,
+        "severity": severity,
+        "cvss_score": cvss_score,
+        "cvss_vector": cvss_vector,
+        "cwes": cwes,
+        "root_cause": desc,
+        "cwe_guidance": cwe_guidance,
+        "in_cisa_kev": bool(kev),
+        "kev_due_date": (kev or {}).get("dueDate", ""),
+        "vendor_product": f"{(kev or {}).get('vendorProject', '')} {(kev or {}).get('product', '')}".strip(),
+        "remediation_steps": remediation_steps,
+        "references": refs,
+    }
 
 
 if __name__ == "__main__":

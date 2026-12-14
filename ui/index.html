@@ -145,6 +145,31 @@
     .pm-inspector { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-top: 12px; }
     .pm-pre { background: #020617; border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-family: Consolas, monospace; font-size: 11.5px; white-space: pre-wrap; max-height: 260px; overflow-y: auto; color: #cbd5e1; }
     textarea { width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-family: Consolas, monospace; font-size: 12px; }
+    .cve-corner {
+      position: fixed; right: 16px; bottom: 16px; width: 350px; z-index: 60;
+      background: #0b1220; border: 1px solid #1d4ed8; border-radius: 10px;
+      box-shadow: 0 10px 28px rgba(2,6,23,.7); overflow: hidden;
+    }
+    .cve-corner-head {
+      background: #0f2942; padding: 7px 10px; display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px; font-weight: 700; color: #7dd3fc; border-bottom: 1px solid var(--border);
+    }
+    .cve-ticker-viewport { height: 150px; overflow-y: auto; padding: 6px 8px; }
+    .cve-item {
+      padding: 6px 8px; margin-bottom: 5px; border-radius: 6px; background: var(--panel);
+      border: 1px solid var(--border); font-size: 11.5px; cursor: pointer;
+    }
+    .cve-item:hover { border-color: var(--accent); }
+    .cve-lookup-bar { display: flex; gap: 5px; padding: 7px 8px; border-top: 1px solid var(--border); background: #020617; }
+    .cve-lookup-bar input { padding: 5px 8px; font-size: 11.5px; }
+    .cve-modal-bg {
+      display: none; position: fixed; inset: 0; background: rgba(2,6,23,.78); z-index: 90;
+      align-items: center; justify-content: center; padding: 20px;
+    }
+    .cve-modal {
+      background: var(--panel); border: 1px solid var(--accent); border-radius: 10px;
+      max-width: 720px; width: 100%; max-height: 85vh; overflow-y: auto; padding: 18px;
+    }
   </style>
 </head>
 <body>
@@ -895,6 +920,7 @@ async function selectScan(scanId, preserveTab = false) {
   });
   if (!preserveTab) toggleHelpGuide(false);
   renderTab();
+  renderCveTicker();
 }
 
 async function rebuildDocx() {
@@ -1584,11 +1610,148 @@ function renderHelpSection(section, btnEl) {
   document.getElementById("helpGuideBody").innerHTML = `<div class="help-grid">${blocks.join("")}</div>`;
 }
 
+function toggleCveCorner() {
+  const body = document.getElementById("cveCornerBody");
+  const btn = document.getElementById("cveToggleBtn");
+  const hidden = body.style.display === "none";
+  body.style.display = hidden ? "block" : "none";
+  btn.textContent = hidden ? "Minimize" : "Expand";
+}
+
+let cveFeedItems = [];
+async function loadCveFeed() {
+  try {
+    const res = await fetch("/api/cve/feed");
+    if (!res.ok) return;
+    const data = await res.json();
+    cveFeedItems = data.latest_cves || [];
+    renderCveTicker();
+  } catch (e) {}
+}
+
+function renderCveTicker() {
+  const vp = document.getElementById("cveTickerViewport");
+  if (!vp) return;
+  const alerts = [];
+
+  if (currentData) {
+    const d = currentData;
+    const secIssues = [];
+    (d.api_scan?.findings || []).forEach(f => { if (["CRITICAL","HIGH"].includes((f.severity||"").toUpperCase())) secIssues.push({ badge: f.severity, title: `${f.title} (${f.endpoint})`, sub: f.category, cve: "" }); });
+    (d.mobile?.manifest_findings || []).forEach(f => { if (["CRITICAL","HIGH"].includes((f.severity||"").toUpperCase())) secIssues.push({ badge: f.severity, title: f.title, sub: "Mobile Manifest/ATS", cve: "" }); });
+    (d.thickclient?.findings || []).forEach(f => { if (["CRITICAL","HIGH"].includes((f.severity||"").toUpperCase())) secIssues.push({ badge: f.severity, title: f.title, sub: "Thick-Client Hardening", cve: "" }); });
+    (d.nuclei || []).forEach(n => {
+      const sev = (n.severity || "info").toUpperCase();
+      if (["CRITICAL","HIGH"].includes(sev)) {
+        const m = String(n.template_id || n.name || "").match(/CVE-\d{4}-\d{4,}/i);
+        secIssues.push({ badge: sev, title: n.name || n.template_id, sub: n.matched_at || "Nuclei Finding", cve: m ? m[0].toUpperCase() : "" });
+      }
+    });
+    secIssues.slice(0, 6).forEach(x => alerts.push(x));
+  }
+
+  cveFeedItems.slice(0, 12).forEach(c => {
+    alerts.push({
+      badge: "KEV CVE",
+      title: `${c.cve_id} — ${c.vendor} ${c.product}`,
+      sub: `${c.title} (${c.date_added})`,
+      cve: c.cve_id,
+    });
+  });
+
+  vp.innerHTML = alerts.map(a => `
+    <div class="cve-item" onclick="${a.cve ? `openCveAdvisory('${esc(a.cve)}')` : ''}">
+      <div><span class="badge ${a.badge==='CRITICAL'||a.badge==='HIGH'||a.badge==='KEV CVE'?'b-high':'b-med'}" style="margin-right:4px;">${esc(a.badge)}</span><strong>${esc(a.title)}</strong></div>
+      <div class="muted" style="font-size:11px;margin-top:2px;">${esc(a.sub)}</div>
+    </div>
+  `).join("") || `<div class="muted">No critical advisories loaded.</div>`;
+}
+
+let cvePause = false;
+setInterval(() => {
+  const vp = document.getElementById("cveTickerViewport");
+  if (!vp || cvePause || vp.style.display === "none") return;
+  if (vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2) vp.scrollTop = 0;
+  else vp.scrollTop += 1;
+}, 90);
+
+async function openCveAdvisory(cveId) {
+  const cid = (cveId || document.getElementById("cveLookupInput").value || "").trim().toUpperCase();
+  if (!cid) { alert("Enter a CVE ID such as CVE-2024-3094."); return; }
+  document.getElementById("cveLookupInput").value = cid;
+  const modalBg = document.getElementById("cveModalBg");
+  const body = document.getElementById("cveModalBody");
+  modalBg.style.display = "flex";
+  body.innerHTML = `<div class="muted">Loading defensive advisory for <strong>${esc(cid)}</strong> from NVD / CISA KEV...</div>`;
+  try {
+    const res = await fetch(`/api/cve/lookup/${encodeURIComponent(cid)}`);
+    const data = await res.json();
+    if (!res.ok) {
+      body.innerHTML = `<div class="badge b-high">${esc(data.detail || "CVE lookup failed")}</div>`;
+      return;
+    }
+    const cweList = (data.cwe_guidance || []).map(g => `<li>${esc(g)}</li>`).join("") || (data.cwes || []).map(c => `<li>${esc(c)}</li>`).join("") || `<li>See vendor advisory references for weakness classification.</li>`;
+    const stepsHtml = (data.remediation_steps || []).map(s => `<li style="margin-bottom:5px;">${esc(s)}</li>`).join("");
+    const refsHtml = (data.references || []).map(u => `<li><a href="${esc(u)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">${esc(u)}</a></li>`).join("");
+    body.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+        <div>
+          <span class="badge ${['CRITICAL','HIGH'].includes(data.severity)?'b-high':'b-med'}">${esc(data.severity)} ${data.cvss_score ? `(CVSS ${data.cvss_score})` : ''}</span>
+          ${data.in_cisa_kev ? `<span class="badge b-high" style="margin-left:6px;">CISA KEV</span>` : ''}
+          <span class="muted" style="margin-left:8px;">Published: ${esc(data.published)}</span>
+        </div>
+        <code>${esc(data.cvss_vector || '')}</code>
+      </div>
+      <div class="help-tip" style="margin-bottom:10px;">
+        <strong>Defensive Advisory Only:</strong> Shows vulnerability root cause, CWE weakness pattern, and remediation steps (no exploit commands or payloads).
+      </div>
+      <h3>How This CVE Occurs (Root Cause)</h3>
+      <p style="font-size:13px;color:#e2e8f0;margin-top:4px;">${esc(data.root_cause)}</p>
+      <h3>Weakness Classification (CWE)</h3>
+      <ul style="font-size:12.5px;color:#cbd5e1;margin-left:18px;">${cweList}</ul>
+      <h3>Defensive Verification &amp; Remediation Steps</h3>
+      <ol style="font-size:12.5px;color:#86efac;margin-left:18px;">${stepsHtml}</ol>
+      ${refsHtml ? `<h3>Official Advisories &amp; References</h3><ul style="font-size:12px;margin-left:18px;">${refsHtml}</ul>` : ''}
+    `;
+  } catch (e) {
+    body.innerHTML = `<div class="badge b-high">Error loading advisory: ${esc(e.message)}</div>`;
+  }
+}
+
 addApiEndpointRow("GET", "/api/v1/health", "");
 addApiEndpointRow("GET", "/api/v1/users/1", "");
+loadCveFeed();
 loadScans();
 pollStatus();
 setInterval(pollStatus, 2000);
 </script>
+
+<!-- NON-INTRUSIVE RIGHT-CORNER CRITICAL CVE & FINDINGS TICKER -->
+<div id="cveCornerWidget" class="cve-corner" onmouseenter="cvePause=true" onmouseleave="cvePause=false">
+  <div class="cve-corner-head">
+    <span>Latest Critical CVEs &amp; Alerts</span>
+    <button id="cveToggleBtn" type="button" class="pill" style="padding:2px 7px;font-size:10px;" onclick="toggleCveCorner()">Minimize</button>
+  </div>
+  <div id="cveCornerBody">
+    <div id="cveTickerViewport" class="cve-ticker-viewport">
+      <div class="muted">Loading latest CISA KEV advisories...</div>
+    </div>
+    <div class="cve-lookup-bar">
+      <input id="cveLookupInput" type="text" placeholder="CVE ID (e.g. CVE-2024-3094)" onkeydown="if(event.key==='Enter')openCveAdvisory()" />
+      <button type="button" class="pill active" style="white-space:nowrap;" onclick="openCveAdvisory()">Advisory</button>
+    </div>
+  </div>
+</div>
+
+<!-- DEFENSIVE CVE ADVISORY MODAL -->
+<div id="cveModalBg" class="cve-modal-bg" onclick="if(event.target===this)this.style.display='none'">
+  <div class="cve-modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:8px;margin-bottom:10px;">
+      <h2 style="margin:0;color:#7dd3fc;">CVE Root Cause &amp; Defensive Remediation</h2>
+      <button type="button" class="btn-secondary" style="padding:4px 10px;font-size:12px;" onclick="document.getElementById('cveModalBg').style.display='none'">Close</button>
+    </div>
+    <div id="cveModalBody"></div>
+  </div>
+</div>
 </body>
 </html>
