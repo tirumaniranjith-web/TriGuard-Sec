@@ -6,13 +6,13 @@ Unified **Web UI + PowerShell/Python CLI** security scanning suite for **authori
 - **Mobile Apps** (`.apk` / `.aab` / `.ipa` with MobSFScan, APKLeaks, JADX, Androguard & optional MobSF Server / Ostorlab)
 - **Thick-Client Desktop Apps** (`.exe` / `.dll` / `.msi` / `.zip` with Winchecksec, pefile, LIEF, Authenticode & YARA)
 
-All modes include **automated visual evidence screenshots** and **separate Microsoft Word (`.docx`) reports per tool**, plus a built-in **`? Help & Steps`** guide directly inside the Web UI.
+All modes include **automated visual evidence screenshots**, **separate Microsoft Word (`.docx`) / PDF reports**, a built-in **`? Help & Steps`** guide directly inside the Web UI, and a collapsible **Latest Critical CVEs & Defensive Advisory** ticker.
 
 ---
 
 ## Screenshots (Web UI Dashboard)
 
-### 1. Web App Launcher, Overview KPIs & Separate Word (`.docx`) Downloads
+### 1. Web App Launcher, Overview KPIs, Word Downloads & Bottom-Right CVE Ticker
 ![Web UI Overview and Word Downloads](docs/screenshots/ui-overview.png)
 
 ### 2. Postman-Style API Workspace, Live Request Runner & JSON Inspector
@@ -21,22 +21,25 @@ All modes include **automated visual evidence screenshots** and **separate Micro
 ### 3. OWASP API Top 10 Vulnerabilities, Evidence & Remediation View
 ![OWASP API Top 10 Vulnerabilities](docs/screenshots/ui-api-vulns.png)
 
-### 4. Mobile Application Scanner (`.apk` / `.aab` / `.ipa` — MobSFScan, APKLeaks, JADX & Ostorlab)
+### 4. Mobile Application Scanner (`.apk` / `.aab` / `.ipa` — MobSFScan, APKLeaks, JADX & `MobSF_Report.pdf`)
 ![Mobile Application Scanner UI](docs/screenshots/ui-mobile-mode.png)
 
 ### 5. Thick-Client Security Scanner (`.exe` / `.dll` / `.msi` / `.zip` — Winchecksec, pefile, LIEF & YARA)
 ![Thick Client Security Scanner UI](docs/screenshots/ui-thickclient-mode.png)
 
-### 6. Built-in UI Help & Step-by-Step Guide (Web, API/Postman, Mobile, Thick Client & CLI)
+### 6. Defensive CVE Root Cause & Remediation Lookup Modal
+![Defensive CVE Advisory Lookup](docs/screenshots/ui-cve-advisory.png)
+
+### 7. Built-in UI Help & Step-by-Step Guide (Web, API/Postman, Mobile, Thick Client & CLI)
 ![Built-in UI Help and Step-by-Step Guide](docs/screenshots/ui-help-guide.png)
 
-### 7. Greybox Authenticated Scan (Form Login / Cookie / Header) & Live Scan Status
+### 8. Greybox Authenticated Scan (Form Login / Cookie / Header) & Live Scan Status
 ![Greybox Auth and Live Scan Status](docs/screenshots/ui-greybox-live.png)
 
-### 8. Per-Tool Analysis: SSL/TLS Certificates & Cipher Suites
+### 9. Per-Tool Analysis: SSL/TLS Certificates & Cipher Suites
 ![SSL/TLS and Ciphers Tab](docs/screenshots/ui-ssl-ciphers.png)
 
-### 9. Automated Visual Evidence (Screenshots Tab & Embedded in `.docx`)
+### 10. Automated Visual Evidence (Screenshots Tab & Embedded in `.docx`)
 ![Screenshots Tab](docs/screenshots/ui-screenshots-tab.png)
 
 ---
@@ -55,9 +58,9 @@ All modes include **automated visual evidence screenshots** and **separate Micro
 | **Burp Suite Integration** | Optional `-BurpProxy` traffic forwarding to populate Burp's Site Map + `-BurpReportFile` XML importer into the UI & Word reports |
 | **OWASP OFFAT & Nikto** | OpenAPI security fuzzing (when an OpenAPI spec is given) + optional Nikto scan (when installed) |
 | **API / Postman Scanner (`modules/api_postman_scanner.py`)** | Dedicated Postman-style API tester & OWASP API Top 10 scanner: Postman Collections (`.json`), OpenAPI/Swagger, Auth vs No-Auth BOLA diff, JWT structure audit, CORS reflection, rate-limit, excessive JSON exposure (masked), OFFAT & Nuclei API |
-| **Mobile Scanner (`modules/mobile_scanner.py`)** | Zero-Docker `.apk`/`.aab`/`.ipa` static audit: Androguard / `Info.plist`, **JADX** decompiler, **MobSFScan (SAST)**, **APKLeaks**, plus optional **Official MobSF Server** (`MobSF_Official_Report.pdf`) & **Ostorlab** |
+| **Mobile Scanner (`modules/mobile_scanner.py`)** | Zero-Docker `.apk`/`.aab`/`.ipa` static audit: Androguard / `Info.plist`, **JADX** decompiler, **MobSFScan (SAST)**, **APKLeaks**, automatic **`MobSF_Report.pdf`**, plus optional **Official MobSF Server** & **Ostorlab** |
 | **Thick-Client Scanner (`modules/thickclient_scanner.py`)** | Defensive `.exe`/`.dll`/`.msi`/`.zip` audit: **Winchecksec** + **pefile** + **LIEF** (ASLR/DEP/CFG/SafeSEH), **Authenticode** (`signify`), entropy/PDB/DLL imports, **YARA**, `.config` checks & masked secrets/URLs |
-| **`Launch_Security_UI.bat` / `ui/`** | Double-click local FastAPI Web Dashboard (`http://127.0.0.1:8787`) with built-in **`? Help & Steps`** guide |
+| **`Launch_Security_UI.bat` / `ui/`** | Auto-restarting local FastAPI Web Dashboard (`http://127.0.0.1:8787`) with **`? Help & Steps`** guide and collapsible **Latest Critical CVEs & Alerts** ticker |
 | **`run-scan.ps1`** | Unified PowerShell CLI orchestrator |
 | **`report_builder.py`** | Builds separate formatted Word (`.docx`) reports with embedded screenshots |
 | **`install.ps1`** | One-command Windows installer for a fresh PC |
@@ -172,10 +175,11 @@ Switch the top-left mode pill to **`API / Postman`** when scanning REST/GraphQL 
    * **Android (`.apk` / `.aab`):** Androguard (Manifest flags, signing certs, permissions, exported components) + **JADX** decompiler + **MobSFScan** (MobSF's official SAST rules) + **APKLeaks** (secrets, tokens, API endpoints) + deep code/URL audit.
    * **iOS (`.ipa`):** `Info.plist` / App Transport Security (`NSAllowsArbitraryLoads`) / URL Schemes / Provisioning (`get-task-allow`) + **MobSFScan (iOS)** + Mach-O binary strings secret & API extraction.
 3. **Optional Official MobSF Server & Ostorlab:**
-   * Enter a running **MobSF Server URL + API Key** (e.g., `http://127.0.0.1:8000`) to also upload, scan, and download the official **`MobSF_Official_Report.pdf`** + JSON.
-   * Enter an **Ostorlab Cloud API Key** (or run with Docker) to trigger **Ostorlab (`oxo`)** scans.
-4. Click **Start Scan**, inspect tabs (`Mobile Overview & MobSF Reports`, `Manifest / Plist & Permissions`, `MobSFScan Code SAST`, `APKLeaks Secrets & APIs`, `MobSF Server & Ostorlab`), and download `.docx`/`.pdf` reports:
-   * `00_Mobile_MobSF_Report.docx`, `01_MobSFScan_Code_SAST_Report.docx`, `02_APKLeaks_Secrets_Endpoints_Report.docx` (+ `MobSF_Official_Report.pdf` when connected to MobSF Server).
+   * Enter a running **MobSF Server URL + API Key** (e.g., `http://127.0.0.1:8000`) to also upload, scan, and download **`MobSF_Official_Report.pdf`** + JSON.
+   * Enter an **Ostorlab Cloud API Key** (or install & start **Docker Desktop** locally) to run **Ostorlab (`oxo`)** scans; otherwise Ostorlab is safely skipped while all built-in analyzers still complete.
+4. Click **Start Scan**, inspect tabs (`Mobile Overview & MobSF Reports`, `Manifest / Plist & Permissions`, `MobSFScan Code SAST`, `APKLeaks Secrets & APIs`, `MobSF Server & Ostorlab`), and download `.pdf` + `.docx` reports:
+   * **`MobSF_Report.pdf`** *(automatically generated print-ready MobSF PDF report on every mobile scan—zero Docker required)*
+   * `00_Mobile_MobSF_Report.docx`, `01_MobSFScan_Code_SAST_Report.docx`, `02_APKLeaks_Secrets_Endpoints_Report.docx` (+ `MobSF_Official_Report.pdf` when connected to an external MobSF Server).
 
 ---
 
@@ -188,6 +192,16 @@ Switch the top-left mode pill to **`API / Postman`** when scanning REST/GraphQL 
    * **Configuration, YARA & Secrets Audit:** Scans `.config`, `.json`, `.xml`, Electron/binary strings, and **YARA** rules for `debug="true"`, `customErrors mode="Off"`, masked hardcoded secrets/DB strings, and cleartext `http://` vs `https://` backend endpoints, plus generates a hardening summary screenshot (`01_thickclient_hardening.png`).
 3. Click **Start Scan**, inspect tabs (`Thick-Client Overview & Word (.docx)`, `Binary Hardening & Signature`, `DLLs, Sections & Entropy`, `Secrets, Configs & Backend URLs`, `Screenshots`), and download the 3 Word reports:
    * `00_ThickClient_Security_Report.docx`, `01_ThickClient_Hardening_and_DLL_Report.docx`, `02_ThickClient_Secrets_Config_Endpoints_Report.docx`.
+
+---
+
+## Live Critical CVE Ticker & Defensive Advisory Lookup
+
+* **Collapsible Bottom-Right Ticker (`Latest Critical CVEs & Alerts`):** Smoothly scrolls live advisories from the **CISA Known Exploited Vulnerabilities (KEV)** feed alongside Critical/High findings detected in your active scan (`Minimize` / `Expand` anytime without blocking the dashboard).
+* **CVE Root-Cause & Remediation Lookup (`CVE-YYYY-NNNN`):** Click any scrolling CVE or type a CVE ID into the lookup bar (`Advisory` button) to inspect:
+  * **CVSS Score, Severity & CISA KEV status** (queried from **NVD API v2**, **MITRE CVE Services**, and **CISA KEV**)
+  * **How This CVE Occurs (Root Cause)** and **CWE Weakness Classification**
+  * **Defensive Verification & Remediation Steps** (asset version check, vendor patching, safe passive re-verification, and defense-in-depth hardening) + official vendor links.
 
 ---
 
@@ -213,9 +227,10 @@ Every scan creates a timestamped folder under `reports\<timestamp>_<target>\` co
 * `02_API_Vulnerabilities_and_OFFAT_Report.docx` — OWASP API Top 10 findings + OFFAT fuzzer & Nuclei API results
 
 **Mobile App Scan Reports (`.apk` / `.aab` / `.ipa`):**
-* `00_Mobile_MobSF_Report.docx` — app metadata, manifest/Info.plist checks, permissions, certificates, and summary
+* `MobSF_Report.pdf` — print-ready MobSF-style PDF summary with Security Score, KPIs, App Metadata, Manifest/`Info.plist`/ATS findings, Permissions, MobSFScan SAST, masked secrets & extracted endpoints *(generated automatically on every mobile scan)*
+* `00_Mobile_MobSF_Report.docx` — app metadata, manifest/`Info.plist` checks, permissions, certificates, and summary
 * `01_MobSFScan_Code_SAST_Report.docx` — MobSFScan SAST rules & code findings
-* `02_APKLeaks_Secrets_Endpoints_Report.docx` — masked secrets & extracted API endpoints *(plus `MobSF_Official_Report.pdf` if MobSF Server is configured)*
+* `02_APKLeaks_Secrets_Endpoints_Report.docx` — masked secrets & extracted API endpoints *(plus `MobSF_Official_Report.pdf` when external MobSF Server is configured)*
 
 **Thick-Client Scan Reports (`.exe` / `.dll` / `.msi` / `.zip`):**
 * `00_ThickClient_Security_Report.docx` — overall PE hardening score, Authenticode signature, YARA hits & embedded `01_thickclient_hardening.png` screenshot

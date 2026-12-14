@@ -1567,8 +1567,8 @@ function renderHelpSection(section, btnEl) {
             <li><strong>iOS:</strong> <code>Info.plist</code> / App Transport Security (<code>NSAllowsArbitraryLoads</code>) + URL schemes + provisioning checks + <strong>MobSFScan (iOS)</strong> + Mach-O strings audit.</li>
           </ul>
         </li>
-        <li><strong>Optional Official MobSF Server &amp; Ostorlab:</strong> Enter a local MobSF Server URL + API Key (downloads <code>MobSF_Official_Report.pdf</code>) and/or an Ostorlab Cloud API Key.</li>
-        <li>Download <code>00_Mobile_MobSF_Report.docx</code>, <code>01_MobSFScan_Code_SAST_Report.docx</code>, and <code>02_APKLeaks_Secrets_Endpoints_Report.docx</code>.</li>
+        <li><strong>Optional Official MobSF Server &amp; Ostorlab:</strong> Enter a local MobSF Server URL + API Key (downloads <code>MobSF_Official_Report.pdf</code>); Ostorlab CLI runs automatically when Docker Desktop is running or an Ostorlab Cloud API Key is entered.</li>
+        <li>Download <code>MobSF_Report.pdf</code> (auto-generated MobSF PDF) + <code>00_Mobile_MobSF_Report.docx</code>, <code>01_MobSFScan_Code_SAST_Report.docx</code>, and <code>02_APKLeaks_Secrets_Endpoints_Report.docx</code>.</li>
       </ol>
     </div>`;
   const thickCard = `
@@ -1590,13 +1590,14 @@ function renderHelpSection(section, btnEl) {
     </div>`;
   const cliCard = `
     <div class="help-card">
-      <h3>5. PowerShell / Python CLI, Word (.docx) Reports &amp; History</h3>
+      <h3>5. PowerShell / Python CLI, Live CVE Alerts &amp; Reports</h3>
       <ul>
         <li><strong>Passive Web CLI:</strong> <code>.\\run-scan.ps1 -Target "example.com" -PassiveOnly</code></li>
         <li><strong>Active Web CLI:</strong> <code>.\\run-scan.ps1 -Target "http://localhost:3000"</code></li>
         <li><strong>Postman / API CLI:</strong> <code>python .\\modules\\api_postman_scanner.py --base-url "https://api.example.com" --collection ".\postman.json" --report-dir .\\reports\\api</code></li>
         <li><strong>Mobile CLI:</strong> <code>python .\\modules\\mobile_scanner.py --file app.apk --report-dir .\\reports\\mob</code></li>
         <li><strong>Thick-Client CLI:</strong> <code>python .\\modules\\thickclient_scanner.py --file App.exe --report-dir .\\reports\\tc</code></li>
+        <li><strong>Live Critical CVEs &amp; Advisory Lookup:</strong> Use the collapsible bottom-right ticker to track CISA KEV CVEs &amp; Critical scan findings; click any CVE or enter <code>CVE-YYYY-NNNN</code> to inspect its NVD/MITRE root cause, CWE weakness pattern &amp; remediation steps.</li>
         <li><strong>Manage History:</strong> Click any past scan in <strong>Scan History</strong> to switch views, click <strong>Regenerate Word (.docx) Reports</strong>, or click <strong>Delete</strong>.</li>
       </ul>
     </div>`;
