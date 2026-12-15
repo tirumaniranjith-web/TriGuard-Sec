@@ -351,6 +351,42 @@ def _repeat_header_row(row: Any) -> None:
     trPr.append(parse_xml(f'<w:tblHeader {nsdecls("w")}/>'))
 
 
+def _add_internal_hyperlink(paragraph: Any, anchor_name: str, text: str, font_size: int = 9, bold: bool = True, color_hex: str = "0563C1") -> None:
+    """Create a clickable internal Word hyperlink jumping to an in-document bookmark."""
+    hyperlink = OxmlElement("w:hyperlink")
+    hyperlink.set(qn("w:anchor"), anchor_name)
+    hyperlink.set(qn("w:history"), "1")
+    new_run = OxmlElement("w:r")
+    rPr = OxmlElement("w:rPr")
+    rPr.append(parse_xml(f'<w:color {nsdecls("w")} w:val="{color_hex}"/>'))
+    rPr.append(parse_xml(f'<w:u {nsdecls("w")} w:val="single"/>'))
+    rPr.append(parse_xml(f'<w:sz {nsdecls("w")} w:val="{int(font_size * 2)}"/>'))
+    if bold:
+        rPr.append(parse_xml(f'<w:b {nsdecls("w")}/>'))
+    new_run.append(rPr)
+    t_el = OxmlElement("w:t")
+    t_el.text = text
+    new_run.append(t_el)
+    hyperlink.append(new_run)
+    paragraph._p.append(hyperlink)
+
+
+def _add_bookmark(paragraph: Any, bookmark_name: str, bm_id: int, text: str, font_size: int = 9.5, bold: bool = True) -> None:
+    """Wrap text in a Word bookmarkStart/bookmarkEnd pair for internal navigation."""
+    bm_start = OxmlElement("w:bookmarkStart")
+    bm_start.set(qn("w:id"), str(bm_id))
+    bm_start.set(qn("w:name"), bookmark_name)
+    paragraph._p.append(bm_start)
+
+    run = paragraph.add_run(text)
+    run.font.size = Pt(font_size)
+    run.bold = bold
+
+    bm_end = OxmlElement("w:bookmarkEnd")
+    bm_end.set(qn("w:id"), str(bm_id))
+    paragraph._p.append(bm_end)
+
+
 def _add_hyperlink(paragraph: Any, url: str, text: str | None = None, color_hex: str = "0563C1") -> None:
     label = text or url
     if not str(url).lower().startswith(("http://", "https://")):
@@ -445,6 +481,147 @@ def _match_screenshot_for_finding(report_dir: Path, data: dict[str, Any], u: dic
     return None
 
 
+def _normalize_locations(raw_loc: str, base_url: str, target_host: str, scan_type: str) -> list[str]:
+    """Normalize affected locations into full domain+path URLs when applicable."""
+    raw = str(raw_loc or "").strip()
+    if not raw or raw == "-":
+        fallback = base_url if base_url.startswith(("http://", "https://")) else (f"https://{target_host}/" if "." in target_host and scan_type in ("web", "api") else target_host)
+        return [fallback] if fallback else ["-"]
+
+    base = base_url.rstrip("/")
+    if not base.startswith(("http://", "https://")) and "." in target_host:
+        base = f"https://{target_host}"
+
+    parts = [p.strip() for p in re.split(r"[\r\n,]+", raw) if p.strip()]
+    out: list[str] = []
+    for part in parts:
+        # Strip HTTP method prefixes like "GET /path (None)"
+        cleaned = re.sub(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+", "", part, flags=re.IGNORECASE).strip()
+        cleaned = re.sub(r"\s+\((?:None|none|unknown|null)\)$", "", cleaned).strip()
+        if cleaned.startswith(("http://", "https://")):
+            norm = cleaned
+        elif cleaned.startswith("/") and base.startswith(("http://", "https://")):
+            norm = f"{base}{cleaned}"
+        elif scan_type in ("web", "api") and cleaned.lower() == target_host.lower() and base.startswith(("http://", "https://")):
+            norm = f"{base}/"
+        elif scan_type in ("web", "api") and "." in target_host and " " not in cleaned and ":" not in cleaned and not cleaned.endswith((".java", ".kt", ".swift", ".exe", ".dll", ".cs")):
+            norm = f"{base}/{cleaned.lstrip('/')}" if not cleaned.startswith(target_host) else f"https://{cleaned}"
+        else:
+            norm = cleaned
+        if norm and norm not in out:
+            out.append(norm)
+    return out or [raw]
+
+
+_CANONICAL_RULES: list[tuple[tuple[str, ...], str, str]] = [
+    (("content security policy", "csp header", "csp is not set"), "Security Misconfiguration", "Content Security Policy (CSP) Header Not Set"),
+    (("strict-transport-security", "hsts"), "Cryptographic Failures", "Strict-Transport-Security (HSTS) Header Not Set"),
+    (("clickjacking", "x-frame-options", "anti-clickjacking"), "Security Misconfiguration", "Missing X-Frame-Options Header (Clickjacking Protection)"),
+    (("mime type confusion", "x-content-type-options", "nosniff"), "Security Misconfiguration", "Missing X-Content-Type-Options Header (MIME Sniffing)"),
+    (("server leaks version", "server header", "x-powered-by"), "Security Misconfiguration", "Server Version Disclosed via HTTP Response Header"),
+    (("cross origin resource sharing", "cors"), "Security Misconfiguration", "Cross-Origin Resource Sharing (CORS) Misconfiguration"),
+    (("weak cipher", "sslv", "tls 1.0", "tls 1.1", "deprecated cipher"), "Cryptographic Failures", "Weak / Deprecated SSL/TLS Ciphers Enabled"),
+    (("cleartext", "http://", "usescleartexttraffic", "nsallowsarbitraryloads"), "Cryptographic Failures", "Cleartext HTTP / Insecure Transport Permitted"),
+    (("allowbackup", "backup"), "Security Misconfiguration", "Application Backup Enabled (android:allowBackup)"),
+    (("debuggable",), "Security Misconfiguration", "Debuggable Mode Enabled in Application"),
+    (("exported",), "Broken Access Control", "Exported Mobile Component Without Permission Guard"),
+    (("api key", "secret", "hardcoded", "firebase", "token exposed"), "Cryptographic Failures", "Hardcoded Secret / API Key Exposed"),
+    (("bola", "idor"), "Broken Access Control", "Broken Object Level Authorization (BOLA / IDOR)"),
+    (("sql injection", "sqli"), "Injection", "SQL Injection Vulnerability"),
+    (("xss", "cross site scripting", "dalfox"), "Injection", "Cross-Site Scripting (XSS)"),
+    (("aslr", "dep", "nx", "cfg", "safeseh"), "Security Misconfiguration", "Missing Binary Memory Protection Flag"),
+    (("authenticode", "unsigned", "signature"), "Software and Data Integrity Failures", "Unsigned / Invalid Binary Digital Signature"),
+]
+
+
+def _classify_owasp_and_title(u: dict[str, Any], scan_type: str) -> tuple[str, str, str]:
+    """Return (dedupe_key, owasp_category, formatted_title) with OWASP prefix."""
+    raw_title = str(u.get("title") or "Security Observation").strip()
+    cwe = str(u.get("cwe_id") or "").upper()
+    cves = " ".join(u.get("cve_ids") or []).upper()
+    desc = str(u.get("description") or "")
+    blob = f"{raw_title} {cwe} {cves} {desc}".lower()
+
+    for needles, cat, canon in _CANONICAL_RULES:
+        if any(nd in blob for nd in needles) and (
+            # Match CSP/HSTS/XFO/Server/MIME specifically by title or exact phrase so generic descriptions don't collapse unrelated findings
+            any(nd in raw_title.lower() for nd in needles)
+        ):
+            clean_cat = cat
+            formatted = f"{clean_cat} - {canon}"
+            return f"{clean_cat.lower()}::{canon.lower()}", clean_cat, formatted
+
+    # Fallback OWASP category matching from OWASP_TOP10_2025
+    u_blob = f"{cwe} {cves} {raw_title} {desc} {u.get('tool', '')}".upper()
+    matched_cat = "Security Misconfiguration"
+    for _, cname, kws in OWASP_TOP10_2025:
+        if any(kw in u_blob for kw in kws):
+            matched_cat = cname
+            break
+
+    # Strip duplicate leading category if already present
+    stripped = re.sub(r"^(?:Security Misconfiguration|Cryptographic Failures?|Injection|Broken Access Control|Insecure Design|Vulnerable and Outdated Components|Software Supply Chain Failures|Identification and Authentication Failures|Software and Data Integrity Failures)\s*[-–:]\s*", "", raw_title, flags=re.IGNORECASE).strip()
+    formatted = f"{matched_cat} - {stripped or raw_title}"
+    dedupe_key = f"{matched_cat.lower()}::{re.sub(r'[^a-z0-9]+', ' ', stripped.lower()).strip()}"
+    return dedupe_key, matched_cat, formatted
+
+
+def _dedupe_and_enrich_findings(raw_findings: list[dict[str, Any]], base_url: str, target_host: str, scan_type: str) -> list[dict[str, Any]]:
+    """Collapse duplicate same-name findings into a single entry aggregating all full affected URLs."""
+    sev_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
+    grouped: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+
+    for item in raw_findings:
+        key, owasp_cat, full_title = _classify_owasp_and_title(item, scan_type)
+        locs = _normalize_locations(str(item.get("location", "")), base_url, target_host, scan_type)
+        sev = str(item.get("severity", "INFO")).upper()
+        if sev not in sev_rank:
+            sev = "INFO"
+
+        if key not in grouped:
+            grouped[key] = {
+                **item,
+                "owasp_category": owasp_cat,
+                "title": full_title,
+                "severity": sev,
+                "locations": list(locs),
+                "location": "\n".join(locs),
+                "tools": [str(item.get("tool") or item.get("mode") or "TriGuard-Sec")],
+                "cve_ids": list(dict.fromkeys(item.get("cve_ids") or [])),
+                "references": list(item.get("references") or []),
+            }
+            order.append(key)
+        else:
+            cur = grouped[key]
+            if sev_rank[sev] < sev_rank[cur["severity"]]:
+                cur["severity"] = sev
+            for lc in locs:
+                if lc not in cur["locations"]:
+                    cur["locations"].append(lc)
+            cur["location"] = "\n".join(cur["locations"])
+            t_name = str(item.get("tool") or item.get("mode") or "")
+            if t_name and t_name not in cur["tools"]:
+                cur["tools"].append(t_name)
+                cur["tool"] = ", ".join(cur["tools"])
+            for cid in item.get("cve_ids") or []:
+                if cid not in cur["cve_ids"]:
+                    cur["cve_ids"].append(cid)
+            seen_urls = {r.get("url") for r in cur["references"]}
+            for ref in item.get("references") or []:
+                if ref.get("url") and ref["url"] not in seen_urls:
+                    cur["references"].append(ref)
+                    seen_urls.add(ref["url"])
+            if len(str(item.get("description", ""))) > len(str(cur.get("description", ""))):
+                cur["description"] = item["description"]
+            if len(str(item.get("mitigation", ""))) > len(str(cur.get("mitigation", ""))):
+                cur["mitigation"] = item["mitigation"]
+
+    result = [grouped[k] for k in order]
+    result.sort(key=lambda u: (sev_rank.get(str(u.get("severity", "INFO")).upper(), 5), str(u.get("title", ""))))
+    return result
+
+
 def _compute_owasp_states(unified: list[dict[str, Any]]) -> list[tuple[int, str, bool]]:
     blob_list = [
         f"{u.get('cwe_id', '')} {' '.join(u.get('cve_ids') or [])} {u.get('title', '')} {u.get('description', '')} {u.get('tool', '')}".upper()
@@ -498,9 +675,8 @@ def build_vapt_report(report_dir: Path, data: dict[str, Any]) -> str:
     }
     audit_mode_title = mode_titles.get(scan_type, "Security Testing")
 
-    unified = list(data.get("unified_findings") or [])
-    sev_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
-    unified.sort(key=lambda u: (sev_order.get(str(u.get("severity", "INFO")).upper(), 5), str(u.get("title", ""))))
+    raw_unified = list(data.get("unified_findings") or [])
+    unified = _dedupe_and_enrich_findings(raw_unified, base_url, target_host, scan_type)
 
     counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "INFO": 0}
     for u in unified:
@@ -1095,10 +1271,12 @@ def build_vapt_report(report_dir: Path, data: dict[str, Any]) -> str:
                 sev_meta = SEV_COLORS.get(sv, SEV_COLORS["INFO"])
                 cwe_cve = ", ".join(u["cve_ids"][:2]) if u.get("cve_ids") else str(u.get("cwe_id", "NA"))
                 ref_url = (u.get("references") or [{}])[0].get("url", "")
+                locs_list = u.get("locations") or [str(u.get("location", target_host))]
+                summary_loc = "\n".join(locs_list[:3]) + (f"\n(+{len(locs_list) - 3} more)" if len(locs_list) > 3 else "")
                 vals = [
                     str(idx),
-                    str(u.get("location", target_host))[:140],
-                    str(u.get("title", "-"))[:130],
+                    summary_loc,
+                    str(u.get("title", "-"))[:140],
                     cwe_cve,
                     sev_meta["label"],
                     str(u.get("mitigation", "-"))[:180],
@@ -1113,7 +1291,9 @@ def build_vapt_report(report_dir: Path, data: dict[str, Any]) -> str:
                     p.paragraph_format.space_after = Pt(0)
                     if ci in (0, 3, 4):
                         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    if ci == 4:
+                    if ci == 0:
+                        _add_internal_hyperlink(p, f"obs_{idx}", v, font_size=9, bold=True)
+                    elif ci == 4:
                         _set_cell_bg(c, sev_meta["hex"])
                         rs = p.add_run(v)
                         rs.bold = True
@@ -1139,7 +1319,8 @@ def build_vapt_report(report_dir: Path, data: dict[str, Any]) -> str:
         for idx, u in enumerate(unified, start=1):
             sv = str(u.get("severity", "INFO")).upper()
             sev_meta = SEV_COLORS.get(sv, SEV_COLORS["INFO"])
-            loc = str(u.get("location", target_host))
+            locs_list = u.get("locations") or [str(u.get("location", target_host))]
+            loc = "\n".join(locs_list)
             cwe_str = str(u.get("cwe_id", "NA"))
             if u.get("cve_ids"):
                 cwe_str = ", ".join(u["cve_ids"])
@@ -1179,8 +1360,13 @@ def build_vapt_report(report_dir: Path, data: dict[str, Any]) -> str:
 
                 p1 = c1.paragraphs[0]
                 p1.paragraph_format.space_after = Pt(0)
-                if ri == 1:
-                    _add_hyperlink(p1, val, val)
+                if ri == 0:
+                    _add_bookmark(p1, f"obs_{idx}", idx, val, font_size=9.5, bold=True)
+                elif ri == 1:
+                    for li, single_loc in enumerate(locs_list):
+                        lp = p1 if li == 0 else c1.add_paragraph()
+                        lp.paragraph_format.space_after = Pt(2)
+                        _add_hyperlink(lp, single_loc, single_loc)
                 elif ri == 6:
                     r_sv = p1.add_run(val)
                     r_sv.bold = True
