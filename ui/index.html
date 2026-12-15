@@ -190,6 +190,14 @@
       background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
       padding: 14px; margin-bottom: 12px;
     }
+    .copy-btn {
+      background: rgba(56,189,248,.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,.35);
+      padding: 2px 7px; border-radius: 4px; font-size: 11px; cursor: pointer; margin-left: 6px;
+      white-space: nowrap; display: inline-block; vertical-align: middle;
+    }
+    .copy-btn:hover { background: var(--accent-2); color: #fff; }
+    .copy-btn.copied { background: #16a34a; color: #fff; border-color: #22c55e; }
+    table, th, td, code, pre, .pm-pre, .finding-card, .log-box, .muted { user-select: text; -webkit-user-select: text; }
     .finding-card-head {
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start;
       gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border); margin-bottom: 10px;
@@ -692,6 +700,52 @@ function sevBadge(sev) {
   return `<span class="badge b-low">${esc(sev)}</span>`;
 }
 
+let _copyLists = [];
+function _fallbackCopy(text, cb) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.left = "-9999px";
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand("copy"); } catch (e) {}
+  document.body.removeChild(ta);
+  if (cb) cb();
+}
+function _doCopyText(text, btn) {
+  if (!text) return;
+  const done = () => {
+    if (!btn) return;
+    const prev = btn.textContent;
+    btn.textContent = "Copied!";
+    btn.classList.add("copied");
+    setTimeout(() => { btn.textContent = prev; btn.classList.remove("copied"); }, 1200);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => _fallbackCopy(text, done));
+  } else {
+    _fallbackCopy(text, done);
+  }
+}
+function copyAttr(btn) {
+  _doCopyText(btn.getAttribute("data-copy") || "", btn);
+}
+function copyList(idx, btn) {
+  const items = _copyLists[idx] || [];
+  if (!items.length) return;
+  _doCopyText(items.join("\n"), btn);
+}
+function copyBtn(text, label = "Copy") {
+  const val = String(text ?? "").trim();
+  if (!val || val === "-") return "";
+  return `<button type="button" class="copy-btn" data-copy="${esc(val)}" onclick="event.stopPropagation();copyAttr(this)">${esc(label)}</button>`;
+}
+function selectApiReqRow(idx) {
+  if (window.getSelection && window.getSelection().toString()) return;
+  selectedApiReqIdx = idx;
+  renderTab();
+}
+
 let lastLogText = "Ready. Configure target above and click Start Scan.";
 let lastStageText = "Stage: Idle";
 let wasRunning = false;
@@ -1153,6 +1207,7 @@ function switchTab(tab, el) {
 }
 
 function renderTab() {
+  _copyLists = [];
   const container = document.getElementById("tabContent");
   if (!currentData) {
     container.innerHTML = `<div class="muted">No scan loaded yet.</div>`;
@@ -1239,9 +1294,9 @@ function renderTab() {
     ].map(([k, lbl]) => `<button class="pill ${apiReqFilter===k?'active':''}" onclick="apiReqFilter='${k}';selectedApiReqIdx=0;renderTab();">${lbl}</button>`).join("");
 
     const rows = filtered.map((r, i) => `
-      <tr style="cursor:pointer;${i===selectedApiReqIdx?'background:#0f2942;':''}" onclick="selectedApiReqIdx=${i};renderTab();">
+      <tr style="cursor:pointer;${i===selectedApiReqIdx?'background:#0f2942;':''}" onclick="selectApiReqRow(${i});">
         <td><strong class="m-${esc(r.method)}">${esc(r.method)}</strong></td>
-        <td><code>${esc(r.url)}</code><div class="muted">${esc(r.name)} (${esc(r.source)})</div></td>
+        <td><code>${esc(r.url)}</code> ${copyBtn(r.url)}<div class="muted">${esc(r.name)} (${esc(r.source)})</div></td>
         <td><span class="badge ${r.status_code>=200&&r.status_code<300?'b-ok':(r.status_code>=500||r.status_code===0?'b-high':'b-med')}">${r.status_code}</span></td>
         <td>${r.unauth_status !== null && r.unauth_status !== undefined ? `<span class="badge ${r.unauth_status===200?'b-high':'b-ok'}">${r.unauth_status}</span>` : '-'}</td>
         <td>${r.elapsed_ms} ms</td>
@@ -1250,10 +1305,11 @@ function renderTab() {
       </tr>
     `).join("") || `<tr><td colspan="7" class="muted">No requests run yet. Use the Postman Request Builder on the left and click Send or Start Scan.</td></tr>`;
 
+    const copyApiIdx = _copyLists.push(filtered.map(r => r.url).filter(Boolean)) - 1;
     const inspector = activeReq ? `
       <div class="pm-inspector">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <div><strong>Inspector:</strong> <span class="m-${esc(activeReq.method)}">${esc(activeReq.method)}</span> <code>${esc(activeReq.url)}</code></div>
+          <div><strong>Inspector:</strong> <span class="m-${esc(activeReq.method)}">${esc(activeReq.method)}</span> <code>${esc(activeReq.url)}</code> ${copyBtn(activeReq.url)}</div>
           <div class="muted">HTTP ${activeReq.status_code} • ${activeReq.elapsed_ms} ms • ${activeReq.size_bytes} bytes</div>
         </div>
         <div style="margin-bottom:8px;">
@@ -1271,7 +1327,7 @@ function renderTab() {
         </div>
       </div>` : "";
 
-    container.innerHTML = `${liveBlock}<div class="pill-row">${pills}</div><table><thead><tr><th>Method</th><th>Endpoint</th><th>Auth Status</th><th>No-Auth</th><th>Time</th><th>CORS</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>${inspector}`;
+    container.innerHTML = `${liveBlock}<div class="pill-row">${pills}${filtered.length ? `<button type="button" class="copy-btn" style="margin-left:auto;" onclick="copyList(${copyApiIdx}, this)">Copy All URLs (${filtered.length})</button>` : ""}</div><table><thead><tr><th>Method</th><th>Endpoint</th><th>Auth Status</th><th>No-Auth</th><th>Time</th><th>CORS</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>${inspector}`;
   } else if (currentTab === "api_vulns") {
     const allF = (d.api_scan?.findings) || [];
     const filtered = allF.filter(f => {
@@ -1294,7 +1350,7 @@ function renderTab() {
       <tr>
         <td>${sevBadge(f.severity)}</td>
         <td><strong>${esc(f.category)}</strong></td>
-        <td><code>${esc(f.endpoint)}</code></td>
+        <td><code>${esc(f.endpoint)}</code> ${copyBtn(f.endpoint)}</td>
         <td><strong>${esc(f.title)}</strong><div class="muted">Evidence: ${esc(f.evidence)}</div><div style="font-size:11.5px;color:#86efac;margin-top:2px;">Fix: ${esc(f.remediation)}</div></td>
       </tr>
     `).join("") || `<tr><td colspan="4" class="muted">No API security vulnerabilities matched this filter.</td></tr>`;
@@ -1313,7 +1369,7 @@ function renderTab() {
          </div>`
       : `<div class="muted" style="margin-bottom:14px;">No Bearer JWT token was supplied in this scan.</div>`;
     const specsRows = (ap.discovered_specs || []).map(s =>
-      `<tr><td><code>${esc(s.path)}</code></td><td><code>${esc(s.url)}</code></td><td><span class="badge b-med">${s.status}</span></td><td>${s.size} bytes</td></tr>`
+      `<tr><td><code>${esc(s.path)}</code></td><td><code>${esc(s.url)}</code> ${copyBtn(s.url)}</td><td><span class="badge b-med">${s.status}</span></td><td>${s.size} bytes</td></tr>`
     ).join("") || `<tr><td colspan="4" class="muted">No exposed OpenAPI / Swagger / GraphQL specs discovered.</td></tr>`;
     container.innerHTML = `${jwtHtml}<h3>Discovered OpenAPI / Swagger / GraphQL Endpoints</h3><table><thead><tr><th>Path</th><th>URL</th><th>Status</th><th>Size</th></tr></thead><tbody>${specsRows}</tbody></table>`;
   } else if (currentTab === "api_offat") {
@@ -1321,9 +1377,10 @@ function renderTab() {
     const offRows = (ap.offat_results || []).slice(0, 150).map(o =>
       `<tr><td>${esc(o.test_name || o.test || "-")}</td><td>${esc(o.method || "-")}</td><td><code>${esc(o.endpoint || o.url || "-")}</code></td><td>${esc(o.response_status_code || o.status_code || "-")}</td><td>${esc(o.result ?? o.success ?? "-")}</td></tr>`
     ).join("") || `<tr><td colspan="5" class="muted">No OFFAT results (upload an OpenAPI YAML/JSON file to trigger OFFAT fuzzing).</td></tr>`;
-    const nucRows = (ap.nuclei_results || []).slice(0, 150).map(n =>
-      `<tr><td>${sevBadge((n.info||{}).severity || 'info')}</td><td><strong>${esc((n.info||{}).name || n['template-id'])}</strong></td><td><code>${esc(n['matched-at'] || n.host || '-')}</code></td></tr>`
-    ).join("") || `<tr><td colspan="3" class="muted">No Nuclei API template findings recorded.</td></tr>`;
+    const nucRows = (ap.nuclei_results || []).slice(0, 150).map(n => {
+      const mUrl = n['matched-at'] || n.host || '-';
+      return `<tr><td>${sevBadge((n.info||{}).severity || 'info')}</td><td><strong>${esc((n.info||{}).name || n['template-id'])}</strong></td><td><code>${esc(mUrl)}</code> ${copyBtn(mUrl)}</td></tr>`;
+    }).join("") || `<tr><td colspan="3" class="muted">No Nuclei API template findings recorded.</td></tr>`;
     const schRows = (ap.schemathesis_results || []).slice(0, 120).map(s =>
       `<tr><td>${esc(s.status || s.type || 'Check')}</td><td><code>${esc(JSON.stringify(s).slice(0, 220))}</code></td></tr>`
     ).join("") || `<tr><td colspan="2" class="muted">No Schemathesis checks recorded (upload an OpenAPI YAML/JSON file).</td></tr>`;
@@ -1430,13 +1487,15 @@ function renderTab() {
     const sRows = (tc.secrets || []).map(s =>
       `<tr><td><span class="badge b-high">${esc(s.type)}</span></td><td>${esc(s.location)}</td><td><code>${esc(s.masked_value)}</code></td><td><code>${esc(s.context)}</code></td></tr>`
     ).join("") || `<tr><td colspan="4" class="muted">No hardcoded secrets or DB strings detected.</td></tr>`;
-    const uRows = (tc.urls || []).map((u, idx) =>
-      `<tr><td>${idx+1}</td><td>${u.toLowerCase().startsWith('http://')?`<span class="badge b-med">CLEARTEXT HTTP</span>`:`<span class="badge b-ok">HTTPS</span>`}</td><td><code>${esc(u)}</code></td></tr>`
+    const tcUrls = tc.urls || [];
+    const copyTcIdx = _copyLists.push(tcUrls) - 1;
+    const uRows = tcUrls.map((u, idx) =>
+      `<tr><td>${idx+1}</td><td>${u.toLowerCase().startsWith('http://')?`<span class="badge b-med">CLEARTEXT HTTP</span>`:`<span class="badge b-ok">HTTPS</span>`}</td><td><code>${esc(u)}</code> ${copyBtn(u)}</td></tr>`
     ).join("") || `<tr><td colspan="3" class="muted">No backend URLs extracted.</td></tr>`;
     container.innerHTML = `
       <h3>Hardcoded Secrets, Passwords &amp; DB Strings (Masked)</h3>
       <table><thead><tr><th>Type</th><th>File / Binary</th><th>Masked Value</th><th>Context</th></tr></thead><tbody>${sRows}</tbody></table>
-      <h3 style="margin-top:18px;">Extracted Backend URLs &amp; Endpoints (${(tc.urls || []).length})</h3>
+      <h3 style="margin-top:18px;display:flex;align-items:center;justify-content:space-between;"><span>Extracted Backend URLs &amp; Endpoints (${tcUrls.length})</span>${tcUrls.length ? `<button type="button" class="copy-btn" onclick="copyList(${copyTcIdx}, this)">Copy All URLs</button>` : ""}</h3>
       <table><thead><tr><th>#</th><th>Protocol</th><th>URL</th></tr></thead><tbody>${uRows}</tbody></table>
     `;
   } else if (currentTab === "tc_shots") {
@@ -1507,13 +1566,15 @@ function renderTab() {
     const sRows = (m.secrets || []).map(s =>
       `<tr><td><span class="badge b-high">${esc(s.type)}</span></td><td>${esc(s.location)}</td><td><code>${esc(s.masked_value)}</code></td><td><code>${esc(s.context)}</code></td></tr>`
     ).join("") || `<tr><td colspan="4" class="muted">No hardcoded secrets detected.</td></tr>`;
-    const uRows = (m.urls_endpoints || []).map((u, idx) =>
-      `<tr><td>${idx+1}</td><td><code>${esc(u)}</code></td></tr>`
+    const mobUrls = m.urls_endpoints || [];
+    const copyMobIdx = _copyLists.push(mobUrls) - 1;
+    const uRows = mobUrls.map((u, idx) =>
+      `<tr><td>${idx+1}</td><td><code>${esc(u)}</code> ${copyBtn(u)}</td></tr>`
     ).join("") || `<tr><td colspan="2" class="muted">No APIs / URLs extracted.</td></tr>`;
     container.innerHTML = `
       <h3>Hardcoded Secrets, Tokens &amp; DB Strings (Masked)</h3>
       <table><thead><tr><th>Type</th><th>File</th><th>Masked Value</th><th>Context</th></tr></thead><tbody>${sRows}</tbody></table>
-      <h3 style="margin-top:18px;">Extracted URLs &amp; Mobile API Endpoints (${(m.urls_endpoints || []).length})</h3>
+      <h3 style="margin-top:18px;display:flex;align-items:center;justify-content:space-between;"><span>Extracted URLs &amp; Mobile API Endpoints (${mobUrls.length})</span>${mobUrls.length ? `<button type="button" class="copy-btn" onclick="copyList(${copyMobIdx}, this)">Copy All URLs</button>` : ""}</h3>
       <table><thead><tr><th>#</th><th>URL / Endpoint</th></tr></thead><tbody>${uRows}</tbody></table>
     `;
   } else if (currentTab === "mob_external") {
@@ -1628,29 +1689,34 @@ function renderTab() {
         `<button class="pill ${dirFilter===code?'active':''}" onclick="dirFilter='${code}';renderTab()">HTTP ${code} (${cnt})</button>`
       )).join("");
     const items = d.ffuf.items.filter(i => dirFilter === "ALL" || String(i.status) === dirFilter);
-    const rows = items.map(i =>
-      `<tr><td><span class="badge ${i.status===200?'b-ok':(i.status>=400?'b-med':'b-low')}">${i.status}</span></td><td><strong>${esc(i.path)}</strong></td><td>${i.length} B</td><td>${i.words}</td><td>${esc(i.redirect || i.url)}</td></tr>`
-    ).join("") || `<tr><td colspan="5" class="muted">No paths for this filter (${d.ffuf.noise_filtered} soft-404 duplicates filtered).</td></tr>`;
-    const adminHits = (d.ffuf.admin_hits || []).map(i =>
-      `<tr><td><span class="badge ${i.status===200?'b-high':'b-med'}">${i.status}</span></td><td><strong>${esc(i.path)}</strong></td><td>${esc(i.redirect || i.url)}</td></tr>`
-    ).join("");
+    const copyDirIdx = _copyLists.push(items.map(i => i.redirect || i.url).filter(Boolean)) - 1;
+    const rows = items.map(i => {
+      const targetUrl = i.redirect || i.url;
+      return `<tr><td><span class="badge ${i.status===200?'b-ok':(i.status>=400?'b-med':'b-low')}">${i.status}</span></td><td><strong>${esc(i.path)}</strong></td><td>${i.length} B</td><td>${i.words}</td><td><code>${esc(targetUrl)}</code> ${copyBtn(targetUrl)}</td></tr>`;
+    }).join("") || `<tr><td colspan="5" class="muted">No paths for this filter (${d.ffuf.noise_filtered} soft-404 duplicates filtered).</td></tr>`;
+    const adminHits = (d.ffuf.admin_hits || []).map(i => {
+      const targetUrl = i.redirect || i.url;
+      return `<tr><td><span class="badge ${i.status===200?'b-high':'b-med'}">${i.status}</span></td><td><strong>${esc(i.path)}</strong></td><td><code>${esc(targetUrl)}</code> ${copyBtn(targetUrl)}</td></tr>`;
+    }).join("");
     container.innerHTML = `
       ${adminHits ? `<h3>Admin, Auth &amp; Sensitive Path Highlights</h3><table><thead><tr><th>Status</th><th>Path</th><th>URL</th></tr></thead><tbody>${adminHits}</tbody></table><h3 style="margin-top:18px;">All Discovered Paths (Response-Wise)</h3>` : ""}
-      <div class="pill-row">${pills} <span class="muted" style="margin-left:auto;">Soft-404 noise filtered: ${d.ffuf.noise_filtered}</span></div>
+      <div class="pill-row">${pills} <span class="muted" style="margin-left:auto;">Soft-404 noise filtered: ${d.ffuf.noise_filtered}</span>${items.length ? `<button type="button" class="copy-btn" onclick="copyList(${copyDirIdx}, this)">Copy All URLs (${items.length})</button>` : ""}</div>
       <table><thead><tr><th>Status</th><th>Path</th><th>Size</th><th>Words</th><th>Redirect / Full URL</th></tr></thead><tbody>${rows}</tbody></table>
     `;
   } else if (currentTab === "apis") {
     const secrets = wa.javascript?.secrets || [];
     const sRows = secrets.map(s =>
-      `<tr><td><span class="badge b-high">${esc(s.type)}</span></td><td>${esc(s.js_url)}</td><td><code>${esc(s.masked_value)}</code></td><td><code>${esc(s.context)}</code></td></tr>`
+      `<tr><td><span class="badge b-high">${esc(s.type)}</span></td><td>${esc(s.js_url)} ${copyBtn(s.js_url)}</td><td><code>${esc(s.masked_value)}</code></td><td><code>${esc(s.context)}</code></td></tr>`
     ).join("") || `<tr><td colspan="4" class="muted">No exposed keys, tokens, or DB strings detected across ${(wa.javascript?.js_files_scanned || []).length} scanned JS files.</td></tr>`;
-    const apiRows = (wa.api_endpoints || []).map((ep, idx) =>
-      `<tr><td>${idx+1}</td><td><code>${esc(ep)}</code></td></tr>`
+    const webApis = wa.api_endpoints || [];
+    const copyEpIdx = _copyLists.push(webApis) - 1;
+    const apiRows = webApis.map((ep, idx) =>
+      `<tr><td>${idx+1}</td><td><code>${esc(ep)}</code> ${copyBtn(ep)}</td></tr>`
     ).join("") || `<tr><td colspan="2" class="muted">No API endpoints extracted yet.</td></tr>`;
     container.innerHTML = `
       <h3>JavaScript Secrets, Keys &amp; Database Exposures (Masked)</h3>
       <table><thead><tr><th>Type</th><th>JS File URL</th><th>Masked Value</th><th>Context</th></tr></thead><tbody>${sRows}</tbody></table>
-      <h3 style="margin-top:18px;">Discovered API &amp; Auth Endpoints (${(wa.api_endpoints || []).length})</h3>
+      <h3 style="margin-top:18px;display:flex;align-items:center;justify-content:space-between;"><span>Discovered API &amp; Auth Endpoints (${webApis.length})</span>${webApis.length ? `<button type="button" class="copy-btn" onclick="copyList(${copyEpIdx}, this)">Copy All URLs (${webApis.length})</button>` : ""}</h3>
       <table><thead><tr><th>#</th><th>Endpoint URL</th></tr></thead><tbody>${apiRows}</tbody></table>
     `;
   } else if (currentTab === "versions") {
@@ -1690,10 +1756,11 @@ function renderTab() {
       return `<button class="pill ${nucleiFilter===s?'active':''}" onclick="nucleiFilter='${s}';renderTab()">${s} (${cnt})</button>`;
     }).join("");
     const items = d.nuclei.filter(n => nucleiFilter === "ALL" || n.severity === nucleiFilter);
+    const copyNucIdx = _copyLists.push(items.map(n => n.matched_at).filter(Boolean)) - 1;
     const rows = items.map(n =>
-      `<tr><td>${sevBadge(n.severity)}</td><td>${esc(n.category)}</td><td><strong>${esc(n.name)}</strong><div class="muted">${esc(n.template_id)}</div></td><td>${esc(n.matched_at)}</td><td>${esc(n.extracted || n.description)}</td></tr>`
+      `<tr><td>${sevBadge(n.severity)}</td><td>${esc(n.category)}</td><td><strong>${esc(n.name)}</strong><div class="muted">${esc(n.template_id)}</div></td><td><code>${esc(n.matched_at)}</code> ${copyBtn(n.matched_at)}</td><td>${esc(n.extracted || n.description)}</td></tr>`
     ).join("") || `<tr><td colspan="5" class="muted">No Nuclei findings matching filter (strictly scoped to ${esc(d.target_host)}).</td></tr>`;
-    container.innerHTML = `<div class="pill-row">${pills}</div><table><thead><tr><th>Severity</th><th>Category</th><th>Finding</th><th>Matched Target</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table>`;
+    container.innerHTML = `<div class="pill-row">${pills}${items.length ? `<button type="button" class="copy-btn" style="margin-left:auto;" onclick="copyList(${copyNucIdx}, this)">Copy All URLs (${items.length})</button>` : ""}</div><table><thead><tr><th>Severity</th><th>Category</th><th>Finding</th><th>Matched Target</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table>`;
   } else if (currentTab === "zap") {
     const risks = ["ALL", "High-Confidence", "High", "Medium", "Low", "Informational"];
     const pills = risks.map(r => {
@@ -1701,18 +1768,21 @@ function renderTab() {
       return `<button class="pill ${zapFilter===r?'active':''}" onclick="zapFilter='${r}';renderTab()">${r} (${cnt})</button>`;
     }).join("");
     const items = d.zap.filter(z => zapFilter === "ALL" || (zapFilter === "High-Confidence" ? z.true_positive_tier === "High-Confidence" : z.risk === zapFilter));
-    const rows = items.map(z =>
-      `<tr><td>${sevBadge(z.risk)}</td><td>${esc(z.confidence)}<div class="muted">${esc(z.true_positive_tier)}</div></td><td><strong>${esc(z.name)}</strong></td><td>${z.count}</td><td>${esc((z.urls||[]).join(", "))}</td><td>${esc(z.solution)}</td></tr>`
-    ).join("") || `<tr><td colspan="6" class="muted">No OWASP ZAP alerts matching filter.</td></tr>`;
-    container.innerHTML = `<div class="pill-row">${pills}</div><table><thead><tr><th>Risk</th><th>Confidence</th><th>Alert</th><th>Count</th><th>Sample URLs</th><th>Solution</th></tr></thead><tbody>${rows}</tbody></table>`;
+    const zapAllUrls = [...new Set(items.flatMap(z => z.urls || []).filter(Boolean))];
+    const copyZapIdx = _copyLists.push(zapAllUrls) - 1;
+    const rows = items.map(z => {
+      const uStr = (z.urls || []).join(", ");
+      return `<tr><td>${sevBadge(z.risk)}</td><td>${esc(z.confidence)}<div class="muted">${esc(z.true_positive_tier)}</div></td><td><strong>${esc(z.name)}</strong></td><td>${z.count}</td><td><code>${esc(uStr)}</code> ${copyBtn((z.urls || []).join("\n"), "Copy URLs")}</td><td>${esc(z.solution)}</td></tr>`;
+    }).join("") || `<tr><td colspan="6" class="muted">No OWASP ZAP alerts matching filter.</td></tr>`;
+    container.innerHTML = `<div class="pill-row">${pills}${zapAllUrls.length ? `<button type="button" class="copy-btn" style="margin-left:auto;" onclick="copyList(${copyZapIdx}, this)">Copy All URLs (${zapAllUrls.length})</button>` : ""}</div><table><thead><tr><th>Risk</th><th>Confidence</th><th>Alert</th><th>Count</th><th>Sample URLs</th><th>Solution</th></tr></thead><tbody>${rows}</tbody></table>`;
   } else if (currentTab === "wapiti") {
     const rows = (d.wapiti || []).map(w =>
-      `<tr><td>${sevBadge(w.severity)}</td><td><strong>${esc(w.category)}</strong></td><td>${esc(w.method)}</td><td>${esc(w.path)}</td><td><code>${esc(w.parameter)}</code></td><td>${esc(w.info)}</td></tr>`
+      `<tr><td>${sevBadge(w.severity)}</td><td><strong>${esc(w.category)}</strong></td><td>${esc(w.method)}</td><td><code>${esc(w.path)}</code> ${copyBtn(w.path)}</td><td><code>${esc(w.parameter)}</code></td><td>${esc(w.info)}</td></tr>`
     ).join("") || `<tr><td colspan="6" class="muted">No Wapiti findings recorded for this scan.</td></tr>`;
     container.innerHTML = `<table><thead><tr><th>Severity</th><th>Category</th><th>Method</th><th>Path</th><th>Param</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table>`;
   } else if (currentTab === "burp") {
     const rows = (d.burp || []).map(b =>
-      `<tr><td>${sevBadge(b.severity)}</td><td>${esc(b.confidence)}</td><td><strong>${esc(b.name)}</strong></td><td>${esc(b.path)}</td><td>${esc(b.remediation)}</td></tr>`
+      `<tr><td>${sevBadge(b.severity)}</td><td>${esc(b.confidence)}</td><td><strong>${esc(b.name)}</strong></td><td><code>${esc(b.path)}</code> ${copyBtn(b.path)}</td><td>${esc(b.remediation)}</td></tr>`
     ).join("") || `<tr><td colspan="5" class="muted">No Burp XML report imported for this scan. Note: Burp Community does not support headless CLI automation (Pro feature), so export XML from Burp Pro or pass a Burp Proxy URL when launching a scan.</td></tr>`;
     container.innerHTML = `<table><thead><tr><th>Severity</th><th>Confidence</th><th>Issue</th><th>Path</th><th>Remediation / Detail</th></tr></thead><tbody>${rows}</tbody></table>`;
   } else if (currentTab === "nikto") {
@@ -1791,6 +1861,7 @@ function renderTab() {
       const cnt = s === "ALL" ? all.length : (counts[s] || 0);
       return `<button type="button" class="pill ${vulnSevFilter===s?'active':''}" onclick="vulnSevFilter='${s}';renderTab()">${s} (${cnt})</button>`;
     }).join("");
+    const copyLocIdx = _copyLists.push(filtered.map(f => f.location).filter(Boolean)) - 1;
     const cardsHtml = filtered.map(f => {
       const cves = (f.cve_ids || []).map(c => `<span class="cve-pill" title="Click for NVD / CISA KEV Advisory" onclick="openCveAdvisory('${esc(c)}')">${esc(c)}</span>`).join(" ");
       const refs = (f.references || []).map(r => `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.label || r.url)}</a>`).join("");
@@ -1805,7 +1876,7 @@ function renderTab() {
                 ${cves}
               </div>
               <div style="font-size:14px;font-weight:700;color:#f8fafc;">${esc(f.title)}</div>
-              <div class="muted mono" style="margin-top:2px;">Location: ${esc(f.location || "-")}</div>
+              <div class="muted mono" style="margin-top:2px;">Location: ${esc(f.location || "-")} ${copyBtn(f.location, "Copy URL")}</div>
             </div>
           </div>
           <div class="finding-grid">
@@ -1826,7 +1897,10 @@ function renderTab() {
       </div>
       <div class="pill-row" style="justify-content:space-between;">
         <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">${pills}</div>
-        <span class="muted">Showing <strong>${filtered.length}</strong> of ${all.length} findings • Full Word report: <code>13_Detailed_CVE_CWE_Impact_Mitigation_Report.docx</code></span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <span class="muted">Showing <strong>${filtered.length}</strong> of ${all.length} findings</span>
+          ${filtered.length ? `<button type="button" class="copy-btn" onclick="copyList(${copyLocIdx}, this)">Copy All URLs (${filtered.length})</button>` : ""}
+        </div>
       </div>
       ${cardsHtml}
     `;
