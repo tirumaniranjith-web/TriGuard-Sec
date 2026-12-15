@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+import psutil
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
@@ -39,11 +40,16 @@ app = FastAPI(title="TriGuard-Sec Dashboard")
 _scan_lock = threading.Lock()
 _active_scan: dict[str, Any] = {
     "running": False,
+    "paused": False,
     "scan_id": "",
+    "scan_type": "web",
     "target": "",
+    "stage": "Idle",
+    "error": "",
     "pid": None,
     "started_at": "",
     "exit_code": None,
+    "stopped_by_user": False,
     "log_lines": [],
     "proc": None,
 }
@@ -77,21 +83,190 @@ def _safe_scan_dir(scan_id: str) -> Path:
     return p
 
 
-def _reader_thread(proc: subprocess.Popen[str], scan_id: str) -> None:
+_STAGE_RE = re.compile(r"^\s*(?:\[\d+/\d+\].+|===\s*.+?\s*===|Stage:\s*.+)$", re.IGNORECASE)
+_ERR_RE = re.compile(r"\b(traceback|fatal|exception|critical error|failed to|permission denied|access is denied|command not found|unhandled|timed out)\b", re.IGNORECASE)
+
+
+def _write_scan_status(scan_dir: Path, **updates: Any) -> dict[str, Any]:
+    st_file = scan_dir / "scan-status.json"
+    cur: dict[str, Any] = {}
+    if st_file.exists():
+        try:
+            cur = json.loads(st_file.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            cur = {}
+    cur.update(updates)
+    cur["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    tmp_file = scan_dir / "scan-status.json.tmp"
+    tmp_file.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+    tmp_file.replace(st_file)
+    return cur
+
+
+def _write_scan_request(scan_dir: Path, payload: dict[str, Any]) -> None:
     try:
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            clean = line.rstrip("\r\n")
-            with _scan_lock:
-                _active_scan["log_lines"].append(clean)
-                if len(_active_scan["log_lines"]) > 700:
-                    _active_scan["log_lines"] = _active_scan["log_lines"][-700:]
+        (scan_dir / "scan-request.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _read_scan_status(scan_dir: Path, docx_count: int = 0) -> dict[str, Any]:
+    scan_id = scan_dir.name
+    with _scan_lock:
+        if _active_scan["running"] and _active_scan["scan_id"] == scan_id:
+            return {
+                "status": "paused" if _active_scan.get("paused") else "running",
+                "stage": _active_scan.get("stage") or "Running...",
+                "error": _active_scan.get("error") or "",
+                "started_at": _active_scan.get("started_at") or "",
+                "finished_at": "",
+                "exit_code": None,
+            }
+
+    st_file = scan_dir / "scan-status.json"
+    if st_file.exists():
+        try:
+            st = json.loads(st_file.read_text(encoding="utf-8", errors="replace"))
+            raw_status = str(st.get("status") or "").lower()
+            if raw_status in {"running", "paused"}:
+                st["status"] = "incomplete"
+                if not st.get("error"):
+                    st["error"] = "Scan process stopped or server restarted before completion. Partial results (if any) are shown below."
+            return {
+                "status": st.get("status") or "incomplete",
+                "stage": st.get("stage") or "-",
+                "error": st.get("error") or "",
+                "started_at": st.get("started_at") or "",
+                "finished_at": st.get("finished_at") or "",
+                "exit_code": st.get("exit_code"),
+            }
+        except Exception:
+            pass
+
+    # Infer status for legacy scans created before scan-status.json existed
+    has_done_artifacts = (
+        (scan_dir / "parsed-summary.json").exists()
+        or (scan_dir / "api-report.json").exists()
+        or (scan_dir / "mobile-report.json").exists()
+        or (scan_dir / "thickclient-report.json").exists()
+        or docx_count > 0
+    )
+    return {
+        "status": "completed" if has_done_artifacts else "incomplete",
+        "stage": "Scan Complete" if has_done_artifacts else "Incomplete (no final summary)",
+        "error": "" if has_done_artifacts else "No final report artifacts found for this scan.",
+        "started_at": "",
+        "finished_at": "",
+        "exit_code": 0 if has_done_artifacts else None,
+    }
+
+
+def _launch_scan_subprocess(
+    cmd: list[str],
+    out_dir: Path,
+    scan_id: str,
+    scan_type: str,
+    target_label: str,
+    initial_log: str,
+    env: dict[str, str] | None = None,
+) -> None:
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(BASE_DIR),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    _write_scan_status(
+        out_dir,
+        status="running",
+        scan_type=scan_type,
+        target=target_label,
+        stage="Starting...",
+        error="",
+        started_at=now_str,
+        finished_at="",
+        exit_code=None,
+    )
+    _active_scan.update({
+        "running": True,
+        "paused": False,
+        "scan_id": scan_id,
+        "scan_type": scan_type,
+        "target": target_label,
+        "stage": "Starting...",
+        "error": "",
+        "pid": proc.pid,
+        "started_at": now_str,
+        "exit_code": None,
+        "stopped_by_user": False,
+        "log_lines": [initial_log],
+        "proc": proc,
+    })
+    t = threading.Thread(target=_reader_thread, args=(proc, scan_id, out_dir), daemon=True)
+    t.start()
+
+
+def _reader_thread(proc: subprocess.Popen[str], scan_id: str, scan_dir: Path) -> None:
+    log_path = scan_dir / "scan-log.txt"
+    last_stage = "Running..."
+    err_lines: list[str] = []
+    try:
+        with log_path.open("a", encoding="utf-8", errors="replace") as lf:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                clean = line.rstrip("\r\n")
+                lf.write(clean + "\n")
+                lf.flush()
+                stage_changed = False
+                if _STAGE_RE.match(clean):
+                    last_stage = clean.strip()
+                    stage_changed = True
+                elif _ERR_RE.search(clean) and "0 error" not in clean.lower():
+                    err_lines.append(clean.strip()[:260])
+                    err_lines = err_lines[-5:]
+
+                with _scan_lock:
+                    _active_scan["log_lines"].append(clean)
+                    if len(_active_scan["log_lines"]) > 700:
+                        _active_scan["log_lines"] = _active_scan["log_lines"][-700:]
+                    if stage_changed:
+                        _active_scan["stage"] = last_stage
+                    if err_lines:
+                        _active_scan["error"] = " | ".join(err_lines[-2:])
+
+                if stage_changed:
+                    _write_scan_status(scan_dir, stage=last_stage, error=(" | ".join(err_lines[-2:]) if err_lines else ""))
     finally:
         code = proc.wait()
+        finished_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with _scan_lock:
+            was_stopped = bool(_active_scan.get("stopped_by_user"))
+            final_status = "stopped" if was_stopped else ("completed" if code == 0 else "failed")
+            err_msg = ""
+            if final_status == "failed":
+                err_msg = " | ".join(err_lines[-3:]) if err_lines else f"Scanner process exited with non-zero code {code}."
+            elif final_status == "stopped":
+                err_msg = "Scan stopped by user before completion."
             _active_scan["running"] = False
+            _active_scan["paused"] = False
             _active_scan["exit_code"] = code
             _active_scan["proc"] = None
+            _active_scan["stage"] = "Completed" if final_status == "completed" else (f"Stopped ({last_stage})" if was_stopped else f"Failed ({last_stage})")
+            _active_scan["error"] = err_msg
+
+        _write_scan_status(
+            scan_dir,
+            status=final_status,
+            stage=_active_scan["stage"],
+            error=err_msg,
+            exit_code=code,
+            finished_at=finished_str,
+        )
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -104,8 +279,12 @@ def get_status() -> dict[str, Any]:
     with _scan_lock:
         return {
             "running": _active_scan["running"],
+            "paused": _active_scan["paused"],
             "scan_id": _active_scan["scan_id"],
+            "scan_type": _active_scan["scan_type"],
             "target": _active_scan["target"],
+            "stage": _active_scan["stage"],
+            "error": _active_scan["error"],
             "started_at": _active_scan["started_at"],
             "exit_code": _active_scan["exit_code"],
             "log_lines": _active_scan["log_lines"][-350:],
@@ -171,29 +350,29 @@ def start_scan(req: ScanRequest) -> dict[str, Any]:
             if req.password:
                 cmd.extend(["-Password", req.password])
 
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(BASE_DIR),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-
-        _active_scan.update({
-            "running": True,
-            "scan_id": scan_id,
+        _write_scan_request(out_dir, {
+            "scan_type": "web",
             "target": target,
-            "pid": proc.pid,
-            "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "exit_code": None,
-            "log_lines": [f"Started TriGuard-Sec ({auth_mode}) {scan_id} for target: {target}"],
-            "proc": proc,
+            "tools": [t.strip().lower() for t in req.tools if t.strip()],
+            "passive_only": bool(req.passive_only),
+            "full_ports": bool(req.full_ports),
+            "open_api_file": req.open_api_file.strip(),
+            "source_dir": req.source_dir.strip(),
+            "burp_proxy": req.burp_proxy.strip(),
+            "burp_report_file": req.burp_report_file.strip(),
+            "burp_api_url": req.burp_api_url.strip(),
+            "auth_mode": auth_mode,
+            "login_url": req.login_url.strip(),
+            "has_secret_auth": bool(req.auth_header.strip() or req.password or req.secondary_auth_header.strip() or req.burp_api_key.strip()),
         })
-        t = threading.Thread(target=_reader_thread, args=(proc, scan_id), daemon=True)
-        t.start()
-
+        _launch_scan_subprocess(
+            cmd,
+            out_dir,
+            scan_id,
+            "web",
+            target,
+            f"Started TriGuard-Sec ({auth_mode}) {scan_id} for target: {target}",
+        )
         return {"scan_id": scan_id, "status": "started"}
 
 
@@ -240,27 +419,21 @@ async def start_mobile_scan(
         if ostorlab_api_key.strip():
             cmd.extend(["--ostorlab-api-key", ostorlab_api_key.strip()])
 
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(BASE_DIR),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        _active_scan.update({
-            "running": True,
-            "scan_id": scan_id,
+        _write_scan_request(out_dir, {
+            "scan_type": "mobile",
             "target": filename,
-            "pid": proc.pid,
-            "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "exit_code": None,
-            "log_lines": [f"Started Mobile Security Scan ({ext}) for {filename}"],
-            "proc": proc,
+            "uploaded_file": str(dest_file),
+            "mobsf_url": mobsf_url.strip(),
+            "has_secret_auth": bool(mobsf_api_key.strip() or ostorlab_api_key.strip()),
         })
-        t = threading.Thread(target=_reader_thread, args=(proc, scan_id), daemon=True)
-        t.start()
+        _launch_scan_subprocess(
+            cmd,
+            out_dir,
+            scan_id,
+            "mobile",
+            filename,
+            f"Started Mobile Security Scan ({ext}) for {filename}",
+        )
         return {"scan_id": scan_id, "status": "started"}
 
 
@@ -381,28 +554,25 @@ async def start_api_postman_scan(
         env["TRIGUARD_API_BASIC_PASS"] = basic_pass
         env["TRIGUARD_API_SECONDARY_AUTH"] = secondary_auth_header.strip()
 
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(BASE_DIR),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        _active_scan.update({
-            "running": True,
-            "scan_id": scan_id,
+        _write_scan_request(out_dir, {
+            "scan_type": "api",
             "target": base_u or host_label,
-            "pid": proc.pid,
-            "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "exit_code": None,
-            "log_lines": [f"Started Postman & API Security Scan for {base_u or host_label}"],
-            "proc": proc,
+            "base_url": base_u,
+            "config_json": str(cfg_path),
+            "collection_file": str(coll_dest) if has_coll and collection_file is not None else "",
+            "openapi_file": str(spec_dest) if has_spec and openapi_file is not None else "",
+            "auth_mode": auth_mode.strip(),
+            "has_secret_auth": bool(auth_value or basic_pass or secondary_auth_header.strip()),
         })
-        t = threading.Thread(target=_reader_thread, args=(proc, scan_id), daemon=True)
-        t.start()
+        _launch_scan_subprocess(
+            cmd,
+            out_dir,
+            scan_id,
+            "api",
+            base_u or host_label,
+            f"Started Postman & API Security Scan for {base_u or host_label}",
+            env=env,
+        )
         return {"scan_id": scan_id, "status": "started"}
 
 
@@ -439,40 +609,210 @@ async def start_thickclient_scan(
             "--file", str(dest_file),
             "--report-dir", str(out_dir),
         ]
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(BASE_DIR),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        _active_scan.update({
-            "running": True,
-            "scan_id": scan_id,
+        _write_scan_request(out_dir, {
+            "scan_type": "thickclient",
             "target": filename,
-            "pid": proc.pid,
-            "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "exit_code": None,
-            "log_lines": [f"Started Thick-Client Security Scan ({ext}) for {filename}"],
-            "proc": proc,
+            "uploaded_file": str(dest_file),
         })
-        t = threading.Thread(target=_reader_thread, args=(proc, scan_id), daemon=True)
-        t.start()
+        _launch_scan_subprocess(
+            cmd,
+            out_dir,
+            scan_id,
+            "thickclient",
+            filename,
+            f"Started Thick-Client Security Scan ({ext}) for {filename}",
+        )
         return {"scan_id": scan_id, "status": "started"}
+
+
+def _set_process_tree_paused(pid: int, pause: bool) -> int:
+    affected = 0
+    try:
+        parent = psutil.Process(pid)
+        procs = [parent] + parent.children(recursive=True)
+        # Suspend children before parent; resume parent before children
+        ordered = list(reversed(procs)) if pause else procs
+        for p in ordered:
+            try:
+                if pause:
+                    p.suspend()
+                else:
+                    p.resume()
+                affected += 1
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        pass
+    return affected
+
+
+@app.post("/api/scans/pause")
+def pause_scan() -> dict[str, Any]:
+    with _scan_lock:
+        proc = _active_scan.get("proc")
+        if not _active_scan["running"] or proc is None:
+            raise HTTPException(status_code=400, detail="No active scan running to pause.")
+        if _active_scan.get("paused"):
+            return {"status": "paused"}
+        cnt = _set_process_tree_paused(proc.pid, pause=True)
+        _active_scan["paused"] = True
+        _active_scan["log_lines"].append(f"--- Scan paused by user ({cnt} process(es) suspended) ---")
+        scan_dir = REPORTS_DIR / _active_scan["scan_id"]
+        if scan_dir.exists():
+            _write_scan_status(scan_dir, status="paused")
+        return {"status": "paused", "processes": cnt}
+
+
+@app.post("/api/scans/resume")
+def resume_scan() -> dict[str, Any]:
+    with _scan_lock:
+        proc = _active_scan.get("proc")
+        if not _active_scan["running"] or proc is None:
+            raise HTTPException(status_code=400, detail="No active scan running to resume.")
+        if not _active_scan.get("paused"):
+            return {"status": "running"}
+        cnt = _set_process_tree_paused(proc.pid, pause=False)
+        _active_scan["paused"] = False
+        _active_scan["log_lines"].append(f"--- Scan resumed by user ({cnt} process(es) resumed) ---")
+        scan_dir = REPORTS_DIR / _active_scan["scan_id"]
+        if scan_dir.exists():
+            _write_scan_status(scan_dir, status="running")
+        return {"status": "running", "processes": cnt}
+
+
+@app.post("/api/scans/stop")
 def stop_scan() -> dict[str, Any]:
     with _scan_lock:
         proc = _active_scan.get("proc")
         if not _active_scan["running"] or proc is None:
             return {"status": "not_running"}
+        _active_scan["stopped_by_user"] = True
+        if _active_scan.get("paused"):
+            _set_process_tree_paused(proc.pid, pause=False)
+            _active_scan["paused"] = False
         try:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, check=False)
             _active_scan["log_lines"].append("--- Scan stopped by user ---")
         finally:
             _active_scan["running"] = False
             _active_scan["proc"] = None
+            scan_dir = REPORTS_DIR / _active_scan["scan_id"]
+            if scan_dir.exists():
+                _write_scan_status(scan_dir, status="stopped", error="Scan stopped by user before completion.", finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
         return {"status": "stopped"}
+
+
+@app.post("/api/scans/{scan_id}/rerun")
+def rerun_scan(scan_id: str) -> dict[str, Any]:
+    src_dir = _safe_scan_dir(scan_id)
+    with _scan_lock:
+        if _active_scan["running"]:
+            raise HTTPException(status_code=409, detail="A scan is already running. Stop or pause it first.")
+
+        req_file = src_dir / "scan-request.json"
+        req_cfg: dict[str, Any] = {}
+        if req_file.exists():
+            try:
+                req_cfg = json.loads(req_file.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                req_cfg = {}
+
+        meta_file = src_dir / "scan-meta.json"
+        meta: dict[str, Any] = {}
+        if meta_file.exists():
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                meta = {}
+
+        stype = req_cfg.get("scan_type") or meta.get("scan_type") or (
+            "api" if (src_dir / "api-report.json").exists()
+            else ("thickclient" if (src_dir / "thickclient-report.json").exists()
+                  else ("mobile" if (src_dir / "mobile-report.json").exists() else "web"))
+        )
+
+        safe_stem = re.sub(r"[^a-zA-Z0-9._-]", "_", src_dir.name.split("_", 1)[1] if "_" in src_dir.name else src_dir.name) or stype
+        new_scan_id = f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{safe_stem}"
+        out_dir = REPORTS_DIR / new_scan_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        if stype == "mobile":
+            up_file = Path(req_cfg.get("uploaded_file", "")) if req_cfg.get("uploaded_file") else None
+            if not up_file or not up_file.exists():
+                candidates = list((src_dir / "uploaded").glob("*")) if (src_dir / "uploaded").exists() else []
+                up_file = candidates[0] if candidates else None
+            if not up_file or not up_file.exists():
+                raise HTTPException(status_code=400, detail="Original APK/IPA file is no longer in uploaded/ folder; upload again to scan.")
+            dest_up = out_dir / "uploaded" / up_file.name
+            dest_up.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(up_file, dest_up)
+            cmd = [sys.executable, str(BASE_DIR / "modules" / "mobile_scanner.py"), "--file", str(dest_up), "--report-dir", str(out_dir)]
+            if req_cfg.get("mobsf_url"):
+                cmd.extend(["--mobsf-url", req_cfg["mobsf_url"]])
+            target_label = up_file.name
+            _write_scan_request(out_dir, {**req_cfg, "scan_type": "mobile", "target": target_label, "uploaded_file": str(dest_up)})
+            _launch_scan_subprocess(cmd, out_dir, new_scan_id, "mobile", target_label, f"Rerunning Mobile Scan {scan_id} -> {new_scan_id}")
+            return {"scan_id": new_scan_id, "status": "started"}
+
+        if stype == "thickclient":
+            up_file = Path(req_cfg.get("uploaded_file", "")) if req_cfg.get("uploaded_file") else None
+            if not up_file or not up_file.exists():
+                candidates = list((src_dir / "uploaded").glob("*")) if (src_dir / "uploaded").exists() else []
+                up_file = candidates[0] if candidates else None
+            if not up_file or not up_file.exists():
+                raise HTTPException(status_code=400, detail="Original binary/ZIP file is no longer in uploaded/ folder; upload again to scan.")
+            dest_up = out_dir / "uploaded" / up_file.name
+            dest_up.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(up_file, dest_up)
+            cmd = [sys.executable, str(BASE_DIR / "modules" / "thickclient_scanner.py"), "--file", str(dest_up), "--report-dir", str(out_dir)]
+            target_label = up_file.name
+            _write_scan_request(out_dir, {**req_cfg, "scan_type": "thickclient", "target": target_label, "uploaded_file": str(dest_up)})
+            _launch_scan_subprocess(cmd, out_dir, new_scan_id, "thickclient", target_label, f"Rerunning Thick-Client Scan {scan_id} -> {new_scan_id}")
+            return {"scan_id": new_scan_id, "status": "started"}
+
+        if stype == "api":
+            base_u = req_cfg.get("base_url") or meta.get("base_url") or ""
+            cmd = [sys.executable, str(BASE_DIR / "modules" / "api_postman_scanner.py"), "--report-dir", str(out_dir)]
+            if base_u:
+                cmd.extend(["--base-url", base_u])
+            upload_dest = out_dir / "uploaded"
+            upload_dest.mkdir(parents=True, exist_ok=True)
+            new_cfg = dict(req_cfg)
+            for key, flag in (("config_json", "--config-json"), ("collection_file", "--collection"), ("openapi_file", "--openapi")):
+                src_p = Path(req_cfg.get(key, "")) if req_cfg.get(key) else None
+                if src_p and src_p.exists():
+                    cp = upload_dest / src_p.name
+                    shutil.copy2(src_p, cp)
+                    cmd.extend([flag, str(cp)])
+                    new_cfg[key] = str(cp)
+            target_label = base_u or safe_stem
+            _write_scan_request(out_dir, {**new_cfg, "scan_type": "api", "target": target_label})
+            _launch_scan_subprocess(cmd, out_dir, new_scan_id, "api", target_label, f"Rerunning API Scan {scan_id} -> {new_scan_id}")
+            return {"scan_id": new_scan_id, "status": "started"}
+
+        # Web scan rerun
+        target = (req_cfg.get("target") or meta.get("target_input") or meta.get("base_url") or meta.get("target_host") or safe_stem).strip()
+        tools = req_cfg.get("tools") or meta.get("tools") or ScanRequest.model_fields["tools"].default
+        tools_str = ",".join(tools) if isinstance(tools, list) else str(tools)
+        passive_only = bool(req_cfg.get("passive_only", meta.get("passive_only", True)))
+        full_ports = bool(req_cfg.get("full_ports", meta.get("full_ports", False)))
+        cmd = [
+            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", str(BASE_DIR / "run-scan.ps1"),
+            "-Target", target, "-Tools", tools_str,
+            "-AuthMode", "none", "-OutputDir", str(out_dir),
+        ]
+        if passive_only:
+            cmd.append("-PassiveOnly")
+        if full_ports:
+            cmd.append("-FullPorts")
+        for key, flag in (("open_api_file", "-OpenApiFile"), ("source_dir", "-SourceDir"), ("burp_proxy", "-BurpProxy"), ("burp_report_file", "-BurpReportFile"), ("burp_api_url", "-BurpApiUrl")):
+            if str(req_cfg.get(key, "")).strip():
+                cmd.extend([flag, str(req_cfg[key]).strip()])
+        _write_scan_request(out_dir, {**req_cfg, "scan_type": "web", "target": target, "tools": tools, "passive_only": passive_only, "full_ports": full_ports})
+        note = " (non-secret rerun; re-enter greybox credentials if authenticated testing is needed)" if req_cfg.get("has_secret_auth") else ""
+        _launch_scan_subprocess(cmd, out_dir, new_scan_id, "web", target, f"Rerunning Web Scan {scan_id} -> {new_scan_id} for {target}{note}")
+        return {"scan_id": new_scan_id, "status": "started"}
 
 
 @app.get("/api/scans")
@@ -496,6 +836,7 @@ def list_scans() -> list[dict[str, Any]]:
                 else ("mobile" if (entry / "mobile-report.json").exists() else "web")
             )
         )
+        st_info = _read_scan_status(entry, docx_count=len(docx_files))
         scans.append({
             "scan_id": entry.name,
             "scan_type": stype,
@@ -505,6 +846,11 @@ def list_scans() -> list[dict[str, Any]]:
             "timestamp": meta.get("timestamp") or entry.name.split("_")[0],
             "auth_mode": meta.get("auth_mode", "none"),
             "docx_count": len(docx_files),
+            "exec_status": st_info["status"],
+            "stage": st_info["stage"],
+            "error": st_info["error"],
+            "exit_code": st_info["exit_code"],
+            "finished_at": st_info["finished_at"],
         })
     return scans
 
@@ -534,8 +880,22 @@ def get_scan_details(scan_id: str) -> dict[str, Any]:
     if "unified_findings" not in data:
         data["unified_findings"] = report_builder._build_unified(data)
 
-    data["docx_files"] = sorted(f.name for f in scan_dir.glob("*.docx"))
+    docx_list = sorted(f.name for f in scan_dir.glob("*.docx"))
+    data["docx_files"] = docx_list
     data["pdf_files"] = sorted(f.name for f in scan_dir.glob("*.pdf"))
+    data["scan_status"] = _read_scan_status(scan_dir, docx_count=len(docx_list))
+
+    # Provide saved scan log tail for historical/failed/incomplete inspection
+    log_tail: list[str] = []
+    with _scan_lock:
+        if _active_scan["running"] and _active_scan["scan_id"] == scan_id:
+            log_tail = _active_scan["log_lines"][-350:]
+    if not log_tail and (scan_dir / "scan-log.txt").exists():
+        try:
+            log_tail = (scan_dir / "scan-log.txt").read_text(encoding="utf-8", errors="replace").splitlines()[-350:]
+        except Exception:
+            log_tail = []
+    data["scan_log_tail"] = log_tail
     return data
 
 

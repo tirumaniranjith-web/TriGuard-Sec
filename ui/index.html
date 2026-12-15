@@ -56,8 +56,24 @@
     button:hover { opacity: 0.9; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     .btn-primary { background: var(--accent-2); color: #fff; flex: 1; }
+    .btn-warn { background: #d97706; color: #fff; }
+    .btn-ok { background: #16a34a; color: #fff; }
     .btn-danger { background: var(--danger); color: #fff; }
     .btn-secondary { background: #334155; color: #f8fafc; }
+    .scan-rerun-btn {
+      background: rgba(56,189,248,.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,.4);
+      padding: 3px 7px; border-radius: 4px; font-size: 11px; flex-shrink: 0;
+    }
+    .scan-rerun-btn:hover { background: var(--accent-2); color: #fff; }
+    .exec-banner {
+      border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; font-size: 12px;
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+    }
+    .exec-completed { background: rgba(22,163,74,.12); border: 1px solid rgba(34,197,94,.4); }
+    .exec-running { background: rgba(2,132,199,.14); border: 1px solid rgba(56,189,248,.45); }
+    .exec-paused { background: rgba(217,119,6,.16); border: 1px solid rgba(245,158,11,.5); }
+    .exec-failed { background: rgba(220,38,38,.15); border: 1px solid rgba(239,68,68,.5); }
+    .log-err-line { color: #fca5a5; font-weight: 600; }
     .stage-bar {
       margin-top: 10px; padding: 7px 10px; background: #0f2942; border: 1px solid #0284c7;
       border-radius: 6px; font-size: 12px; font-weight: 600; color: #7dd3fc;
@@ -397,6 +413,7 @@
 
       <div class="btn-row">
         <button id="startBtn" class="btn-primary" onclick="triggerScan()">Start Scan</button>
+        <button id="pauseBtn" class="btn-warn" onclick="togglePauseScan()" disabled>Pause</button>
         <button id="stopBtn" class="btn-danger" onclick="stopScan()" disabled>Stop</button>
       </div>
 
@@ -423,8 +440,13 @@
         <h2 id="activeTitle" style="margin:0;">Select a scan from Scan History</h2>
         <div id="activeSubtitle" class="muted">Per-tool results, Greybox true-positive tiers, screenshots, and separate Word (.docx) downloads.</div>
       </div>
-      <button id="rebuildBtn" class="btn-secondary" onclick="rebuildDocx()" style="display:none;">Regenerate Word (.docx) Reports</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button id="rerunHeaderBtn" class="btn-secondary" onclick="rerunScan(event, currentScanId)" style="display:none;border:1px solid var(--accent);">Rerun Same Scan</button>
+        <button id="rebuildBtn" class="btn-secondary" onclick="rebuildDocx()" style="display:none;">Regenerate Word (.docx) Reports</button>
+      </div>
     </div>
+
+    <div id="scanStatusBanner" style="display:none;"></div>
 
     <div id="webTabs" class="tabs">
       <button class="tab-btn active" onclick="switchTab('overview', this)">Overview &amp; Word (.docx)</button>
@@ -689,6 +711,7 @@ async function pollStatus() {
     const st = await res.json();
     const badge = document.getElementById("statusBadge");
     const startBtn = document.getElementById("startBtn");
+    const pauseBtn = document.getElementById("pauseBtn");
     const stopBtn = document.getElementById("stopBtn");
     const lines = st.log_lines || [];
     if (lines.length) {
@@ -701,37 +724,61 @@ async function pollStatus() {
         }
       }
     }
-    document.getElementById("stageLabel").textContent = st.running ? lastStageText : (st.exit_code === 0 ? "Stage: Scan Complete" : lastStageText);
+    const stageDisplay = st.stage ? `Stage: ${st.stage}` : lastStageText;
+    document.getElementById("stageLabel").textContent = st.running
+      ? (st.paused ? `PAUSED — ${stageDisplay}` : stageDisplay)
+      : (st.exit_code === 0 ? "Stage: Scan Complete" : (st.exit_code !== null ? `Stage: Stopped / Error (code ${st.exit_code})` : lastStageText));
 
     if (st.running) {
       wasRunning = true;
-      badge.className = "badge b-med";
-      badge.textContent = `Running: ${st.target}`;
+      if (st.paused) {
+        badge.className = "badge b-med";
+        badge.textContent = `PAUSED: ${st.target}`;
+        pauseBtn.textContent = "Resume";
+        pauseBtn.className = "btn-ok";
+      } else {
+        badge.className = "badge b-med";
+        badge.textContent = `Running: ${st.target}`;
+        pauseBtn.textContent = "Pause";
+        pauseBtn.className = "btn-warn";
+      }
       startBtn.disabled = true;
+      pauseBtn.disabled = false;
       stopBtn.disabled = false;
       const box = document.getElementById("liveLog");
       box.textContent = lastLogText;
       box.scrollTop = box.scrollHeight;
-      if (currentTab === "livelog") {
+      if (currentTab === "livelog" && currentScanId === st.scan_id) {
         const full = document.getElementById("liveLogFull");
         if (full) { full.textContent = lastLogText; full.scrollTop = full.scrollHeight; }
       }
       // Live incremental UI + Word report refresh while scan runs
       liveRefreshTick++;
-      if (liveRefreshTick % 2 === 0) {
+      if (!st.paused && liveRefreshTick % 2 === 0) {
         await loadScans();
         if (st.scan_id) {
           await selectScan(currentScanId || st.scan_id, true);
         }
       }
     } else {
-      badge.className = st.exit_code === 0 ? "badge b-ok" : "badge b-low";
-      badge.textContent = st.scan_id ? `Idle (Last: ${st.scan_id})` : "Idle";
+      if (st.exit_code === 0) {
+        badge.className = "badge b-ok";
+        badge.textContent = st.scan_id ? `Completed: ${st.scan_id}` : "Idle";
+      } else if (st.exit_code !== null && st.scan_id) {
+        badge.className = "badge b-high";
+        badge.textContent = `Incomplete / Error (${st.exit_code}): ${st.scan_id}`;
+      } else {
+        badge.className = "badge b-low";
+        badge.textContent = st.scan_id ? `Idle (Last: ${st.scan_id})` : "Idle";
+      }
       startBtn.disabled = false;
+      pauseBtn.disabled = true;
+      pauseBtn.textContent = "Pause";
+      pauseBtn.className = "btn-warn";
       stopBtn.disabled = true;
       if (lines.length) {
         document.getElementById("liveLog").textContent = lastLogText;
-        if (currentTab === "livelog") {
+        if (currentTab === "livelog" && currentScanId === st.scan_id) {
           const full = document.getElementById("liveLogFull");
           if (full) full.textContent = lastLogText;
         }
@@ -862,8 +909,39 @@ async function startThickClientScan() {
   pollStatus();
 }
 
+async function togglePauseScan() {
+  const btn = document.getElementById("pauseBtn");
+  const isResume = btn && btn.textContent.trim().toLowerCase() === "resume";
+  const endpoint = isResume ? "/api/scans/resume" : "/api/scans/pause";
+  const res = await fetch(endpoint, { method: "POST" });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.detail || "Unable to update scan pause state");
+  }
+  await pollStatus();
+  if (currentScanId) await selectScan(currentScanId, true);
+}
+
 async function stopScan() {
   await fetch("/api/scans/stop", { method: "POST" });
+  await loadScans();
+  pollStatus();
+}
+
+async function rerunScan(event, scanId) {
+  if (event) event.stopPropagation();
+  if (!scanId) return;
+  const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}/rerun`, { method: "POST" });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.detail || "Failed to rerun scan");
+    return;
+  }
+  const out = await res.json();
+  wasRunning = true;
+  currentScanId = out.scan_id;
+  await loadScans();
+  await selectScan(out.scan_id, true);
   pollStatus();
 }
 
@@ -882,6 +960,8 @@ async function deleteScan(event, scanId) {
     document.getElementById("activeTitle").textContent = "Select a scan from Scan History";
     document.getElementById("activeSubtitle").textContent = "Per-tool results, Greybox true-positive tiers, screenshots, and separate Word (.docx) downloads.";
     document.getElementById("rebuildBtn").style.display = "none";
+    document.getElementById("rerunHeaderBtn").style.display = "none";
+    document.getElementById("scanStatusBanner").style.display = "none";
     renderTab();
   }
   await loadScans();
@@ -911,15 +991,31 @@ async function loadScans() {
     list.innerHTML = `<div class="muted">No scans yet.</div>`;
     return;
   }
-  list.innerHTML = scans.map(s => `
+  list.innerHTML = scans.map(s => {
+    const st = (s.exec_status || "completed").toLowerCase();
+    const stBadgeCls = st === "completed" ? "b-ok" : (st === "running" ? "b-low" : (st === "paused" || st === "stopped" ? "b-med" : "b-high"));
+    const stLabel = st.toUpperCase();
+    const subNote = (st === "failed" || st === "incomplete" || st === "stopped")
+      ? (s.error || s.stage || "")
+      : (st === "running" || st === "paused" ? (s.stage || "") : "");
+    return `
     <div class="scan-item ${s.scan_id === currentScanId ? 'active' : ''}" onclick="selectScan('${esc(s.scan_id)}')">
       <div style="min-width:0;flex:1;">
-        <div><span class="badge ${s.scan_type==='api'?'b-ok':(s.scan_type==='mobile'?'b-med':(s.scan_type==='thickclient'?'b-high':'b-low'))}" style="margin-right:4px;">${esc((s.scan_type||'web').toUpperCase())}</span><strong>${esc(s.target_host)}</strong></div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
+          <span class="badge ${s.scan_type==='api'?'b-ok':(s.scan_type==='mobile'?'b-med':(s.scan_type==='thickclient'?'b-high':'b-low'))}">${esc((s.scan_type||'web').toUpperCase())}</span>
+          <span class="badge ${stBadgeCls}">${esc(stLabel)}</span>
+          <strong>${esc(s.target_host)}</strong>
+        </div>
         <div class="muted">${esc(s.scan_id)} • ${s.docx_count} Word files</div>
+        ${subNote ? `<div class="muted" style="color:${st==='failed'?'#fca5a5':'#fcd34d'};font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(subNote)}</div>` : ""}
       </div>
-      <button type="button" class="scan-del-btn" title="Delete scan" onclick="deleteScan(event, '${esc(s.scan_id)}')">Delete</button>
+      <div style="display:flex;gap:4px;flex-shrink:0;">
+        <button type="button" class="scan-rerun-btn" title="Rerun same scan" onclick="rerunScan(event, '${esc(s.scan_id)}')">Rerun</button>
+        <button type="button" class="scan-del-btn" title="Delete scan" onclick="deleteScan(event, '${esc(s.scan_id)}')">Delete</button>
+      </div>
     </div>
-  `).join("");
+  `;
+  }).join("");
   if (!currentScanId && scans.length) {
     selectScan(scans[0].scan_id);
   }
@@ -967,6 +1063,31 @@ async function selectScan(scanId, preserveTab = false) {
         ? `Folder: ${scanId}  •  Platform: ${currentData.mobile?.app_info?.platform || 'Mobile'}  •  Package: ${currentData.target_host}`
         : `Folder: ${scanId}  •  Web URL: ${currentData.meta?.base_url || 'N/A'}  •  Auth: ${currentData.meta?.auth_status || 'Blackbox'}`));
   document.getElementById("rebuildBtn").style.display = "inline-block";
+  document.getElementById("rerunHeaderBtn").style.display = "inline-block";
+  const ss = currentData.scan_status || {};
+  const stName = (ss.status || "completed").toLowerCase();
+  const banner = document.getElementById("scanStatusBanner");
+  const clsMap = { completed: "exec-completed", running: "exec-running", paused: "exec-paused", stopped: "exec-paused", failed: "exec-failed", incomplete: "exec-failed" };
+  const badgeMap = { completed: "b-ok", running: "b-low", paused: "b-med", stopped: "b-med", failed: "b-high", incomplete: "b-high" };
+  banner.className = `exec-banner ${clsMap[stName] || "exec-running"}`;
+  banner.style.display = "flex";
+  const finishTxt = ss.finished_at ? ` • Finished: ${esc(ss.finished_at)}` : (ss.started_at ? ` • Started: ${esc(ss.started_at)}` : "");
+  const exitTxt = ss.exit_code !== null && ss.exit_code !== undefined ? ` • Exit Code: ${esc(ss.exit_code)}` : "";
+  const errLine = ss.error
+    ? `<div style="margin-top:4px;color:${stName==='failed'||stName==='incomplete'?'#fca5a5':'#fde68a'};font-weight:600;">${esc(ss.error)} ${stName==='failed'||stName==='incomplete'||stName==='stopped'?'(Partial results captured so far are shown below.)':''}</div>`
+    : (stName === "completed" ? `<div class="muted" style="margin-top:2px;">All enabled modules finished cleanly. Download Word reports or review per-tool tabs below.</div>` : "");
+  const bannerActions = stName === "running"
+    ? `<button type="button" class="btn-warn" style="padding:5px 10px;font-size:11.5px;white-space:nowrap;" onclick="togglePauseScan()">Pause</button><button type="button" class="btn-danger" style="padding:5px 10px;font-size:11.5px;white-space:nowrap;" onclick="stopScan()">Stop</button><button type="button" class="btn-secondary" style="padding:5px 10px;font-size:11.5px;white-space:nowrap;" onclick="openLiveTab()">Live Log</button>`
+    : (stName === "paused"
+      ? `<button type="button" class="btn-ok" style="padding:5px 10px;font-size:11.5px;white-space:nowrap;" onclick="togglePauseScan()">Resume</button><button type="button" class="btn-danger" style="padding:5px 10px;font-size:11.5px;white-space:nowrap;" onclick="stopScan()">Stop</button><button type="button" class="btn-secondary" style="padding:5px 10px;font-size:11.5px;white-space:nowrap;" onclick="openLiveTab()">View Log</button>`
+      : `<button type="button" class="btn-secondary" style="padding:5px 10px;font-size:11.5px;white-space:nowrap;" onclick="openLiveTab()">View Scan Log &amp; Errors</button><button type="button" class="btn-primary" style="flex:0 0 auto;padding:5px 10px;font-size:11.5px;white-space:nowrap;" onclick="rerunScan(event, currentScanId)">Rerun Scan</button>`);
+  banner.innerHTML = `
+    <div style="min-width:0;flex:1;">
+      <div><span class="badge ${badgeMap[stName] || 'b-low'}" style="margin-right:6px;">${esc(stName.toUpperCase())}</span><strong>${esc(ss.stage || 'Ready')}</strong><span class="muted">${finishTxt}${exitTxt}</span></div>
+      ${errLine}
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">${bannerActions}</div>
+  `;
   document.querySelectorAll(".scan-item").forEach(el => {
     el.classList.toggle("active", el.textContent.includes(scanId));
   });
@@ -1577,9 +1698,24 @@ function renderTab() {
       return `<div class="shot-card"><div><strong>${esc(s.title)}</strong></div><img src="/api/scans/${encodeURIComponent(currentScanId)}/screenshots/${encodeURIComponent(fname)}" alt="${esc(s.title)}" /></div>`;
     }).join("")}</div>`;
   } else if (currentTab === "livelog") {
+    const ss = d.scan_status || {};
+    const savedLines = d.scan_log_tail || [];
+    const displayText = savedLines.length ? savedLines.join("\n") : lastLogText;
+    const isActiveThis = ss.status === "running" || ss.status === "paused";
+    const formattedLines = displayText.split("\n").map(line => {
+      const low = line.toLowerCase();
+      if ((low.includes("traceback") || low.includes("fatal") || low.includes("exception") || low.includes("failed to") || low.includes("permission denied") || low.includes("timed out")) && !low.includes("0 error")) {
+        return `<span class="log-err-line">${esc(line)}</span>`;
+      }
+      return esc(line);
+    }).join("\n");
     container.innerHTML = `
-      <div class="stage-bar" style="margin-top:0;margin-bottom:8px;"><span>${esc(lastStageText)}</span><span class="muted">Auto-refreshes every 2s</span></div>
-      <div id="liveLogFull" class="log-box log-box-full">${esc(lastLogText)}</div>
+      <div class="stage-bar" style="margin-top:0;margin-bottom:8px;">
+        <span>Status: <strong>${esc((ss.status || "info").toUpperCase())}</strong> • ${esc(ss.stage || lastStageText)}</span>
+        <span class="muted">${isActiveThis ? "Auto-refreshes every 2s" : "Saved execution log (scan-log.txt)"}</span>
+      </div>
+      ${ss.error ? `<div class="exec-banner exec-failed" style="margin-bottom:8px;"><div><strong>Detected Error / Interruption:</strong> ${esc(ss.error)}</div></div>` : ""}
+      <div id="liveLogFull" class="log-box log-box-full">${formattedLines}</div>
     `;
     const full = document.getElementById("liveLogFull");
     if (full) full.scrollTop = full.scrollHeight;
