@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -304,7 +305,10 @@ def audit_javascript(
             r = session.get(js_url, timeout=12)
             if r.status_code != 200 or len(r.content) > 3_000_000:
                 continue
+            ct = (r.headers.get("Content-Type") or "").lower()
             text = r.text
+            if "text/html" in ct or text.lstrip()[:32].lower().startswith(("<!doctype html", "<html")):
+                continue
             scanned_files.append(js_url)
             if save_dir is not None and idx <= 30:
                 try:
@@ -638,13 +642,14 @@ def generate_screenshots(
         if _capture_live_url_screenshot(browser_exe, base_url, s3):
             screenshots.append({"file": "screenshots/03_web_homepage.png", "title": f"Live Homepage ({base_url})"})
 
-    # Live screenshots of up to 4 interesting 200/401/403 paths from ffuf
+    # Live screenshots of up to 4 clean interesting 200/401 paths from ffuf (filtering >60 same status+length noise)
     if ffuf_json_path.exists():
         try:
             fdata = json.loads(ffuf_json_path.read_text(encoding="utf-8", errors="replace"))
+            clean_ffuf, _ = _filter_ffuf_results(fdata.get("results") or [], target_host)
             interesting = [
-                r for r in (fdata.get("results") or [])
-                if int(r.get("status", 0)) in (200, 401, 403) and host_matches(r.get("url", ""), target_host)
+                r for r in clean_ffuf
+                if int(r.get("status", 0)) in (200, 401)
             ]
             for idx, r in enumerate(interesting[:4], start=1):
                 out_p = shot_dir / f"04_dir_{idx}.png"
@@ -657,6 +662,27 @@ def generate_screenshots(
             pass
 
     return screenshots
+
+
+def _filter_ffuf_results(raw_results: list[dict[str, Any]], target_host: str) -> tuple[list[dict[str, Any]], set[str]]:
+    scoped = [r for r in raw_results if host_matches(r.get("url", ""), target_host)]
+    sl_counts = Counter((int(r.get("status", 0)), int(r.get("length", 0))) for r in scoped)
+    slw_counts = Counter((int(r.get("status", 0)), int(r.get("length", 0)), int(r.get("words", 0))) for r in scoped)
+    total_403 = sum(1 for r in scoped if int(r.get("status", 0)) == 403)
+
+    clean: list[dict[str, Any]] = []
+    noisy_urls: set[str] = set()
+    for r in scoped:
+        st = int(r.get("status", 0))
+        ln = int(r.get("length", 0))
+        wd = int(r.get("words", 0))
+        u = r.get("url", "")
+        if sl_counts[(st, ln)] > 60 or slw_counts[(st, ln, wd)] > 20 or (st == 403 and total_403 > 60):
+            if u:
+                noisy_urls.add(u)
+            continue
+        clean.append(r)
+    return clean, noisy_urls
 
 
 def run_audit(
@@ -694,16 +720,22 @@ def run_audit(
             if host_matches(u, target_host):
                 api_set.add(u)
     ffuf_path = report_dir / "ffuf-dirs.json"
+    noisy_ffuf_urls: set[str] = set()
     if ffuf_path.exists():
         try:
             fdata = json.loads(ffuf_path.read_text(encoding="utf-8", errors="replace"))
-            for r in fdata.get("results") or []:
+            clean_ffuf, noisy_ffuf_urls = _filter_ffuf_results(fdata.get("results") or [], target_host)
+            for r in clean_ffuf:
                 u = r.get("url", "")
+                st = int(r.get("status", 0))
+                if st in (403, 404):
+                    continue
                 if any(k in u.lower() for k in ("/api", "/v1", "/v2", "/auth", "/graphql", "/swagger", "/openapi", "/wp-json", "/actuator")):
-                    if host_matches(u, target_host):
-                        api_set.add(u)
+                    api_set.add(u)
         except Exception:
             pass
+    if noisy_ffuf_urls:
+        api_set = {u for u in api_set if u not in noisy_ffuf_urls}
     for route in wp_audit.get("wp_routes") or []:
         if base_url:
             api_set.add(base_url.rstrip("/") + "/wp-json" + route)

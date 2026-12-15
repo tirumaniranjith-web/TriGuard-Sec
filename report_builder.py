@@ -205,15 +205,22 @@ def parse_ffuf(report_dir: Path, target_host: str) -> dict[str, Any]:
             "redirect": r.get("redirectlocation", "") or "",
         })
 
-    # Collapse wildcard/soft-404 clusters (>20 paths sharing exact status + length + words)
+    # Collapse wildcard/WAF/soft-404 clusters:
+    # - any (status, length) appearing >60 times is false-positive noise
+    # - any (status, length, words) appearing >20 times is soft-404 noise
+    # - if >60 HTTP 403 responses exist overall (e.g. WAF block page with minor timestamp variation), filter 403 noise
+    sl_counts = Counter((x["status"], x["length"]) for x in scoped_results)
     sig_counts = Counter((x["status"], x["length"], x["words"]) for x in scoped_results)
+    noisy_sl = {sl for sl, cnt in sl_counts.items() if cnt > 60}
     noisy_sigs = {sig for sig, cnt in sig_counts.items() if cnt > 20}
+    total_403 = sum(1 for x in scoped_results if x["status"] == 403)
 
     noise_filtered = 0
     seen_urls: set[str] = set()
     for item in scoped_results:
+        sl = (item["status"], item["length"])
         sig = (item["status"], item["length"], item["words"])
-        if sig in noisy_sigs:
+        if sl in noisy_sl or sig in noisy_sigs or (item["status"] == 403 and total_403 > 60):
             noise_filtered += 1
             continue
         if item["url"] in seen_urls:
@@ -492,13 +499,15 @@ def collect_scan_data(report_dir: Path, target_host: str = "") -> dict[str, Any]
                 api_data = json.loads(api_path.read_text(encoding="utf-8", errors="replace"))
             except Exception:
                 api_data = {}
-        return {
+        payload = {
             "meta": meta,
             "scan_type": "api",
             "target_host": target_host or meta.get("target_host", "api"),
             "report_dir": str(report_dir),
             "api_scan": api_data,
         }
+        payload["unified_findings"] = _build_unified(payload)
+        return payload
 
     if meta.get("scan_type") == "thickclient" or (report_dir / "thickclient-report.json").exists():
         tc_path = report_dir / "thickclient-report.json"
@@ -508,13 +517,15 @@ def collect_scan_data(report_dir: Path, target_host: str = "") -> dict[str, Any]
                 tc_data = json.loads(tc_path.read_text(encoding="utf-8", errors="replace"))
             except Exception:
                 tc_data = {}
-        return {
+        payload = {
             "meta": meta,
             "scan_type": "thickclient",
             "target_host": target_host or meta.get("target_host", "thickclient"),
             "report_dir": str(report_dir),
             "thickclient": tc_data,
         }
+        payload["unified_findings"] = _build_unified(payload)
+        return payload
 
     if meta.get("scan_type") == "mobile" or (report_dir / "mobile-report.json").exists():
         mob_path = report_dir / "mobile-report.json"
@@ -524,13 +535,15 @@ def collect_scan_data(report_dir: Path, target_host: str = "") -> dict[str, Any]
                 mob_data = json.loads(mob_path.read_text(encoding="utf-8", errors="replace"))
             except Exception:
                 mob_data = {}
-        return {
+        payload = {
             "meta": meta,
             "scan_type": "mobile",
             "target_host": target_host or meta.get("target_host", "mobile"),
             "report_dir": str(report_dir),
             "mobile": mob_data,
         }
+        payload["unified_findings"] = _build_unified(payload)
+        return payload
 
     nmap_data = parse_nmap(report_dir)
     ffuf_data = parse_ffuf(report_dir, target_host)
@@ -609,8 +622,9 @@ def collect_scan_data(report_dir: Path, target_host: str = "") -> dict[str, Any]
                 seen_sw.add(k)
                 software_inventory.append({"source": "Nuclei Tech", "software": detail})
 
-    return {
+    payload = {
         "meta": meta,
+        "scan_type": "web",
         "target_host": target_host,
         "report_dir": str(report_dir),
         "nmap": nmap_data,
@@ -630,6 +644,19 @@ def collect_scan_data(report_dir: Path, target_host: str = "") -> dict[str, Any]
         "idor": idor_data[:100],
         "software_inventory": software_inventory,
     }
+    payload["unified_findings"] = _build_unified(payload)
+    return payload
+
+
+def _build_unified(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    try:
+        base_dir = Path(__file__).resolve().parent
+        if str(base_dir) not in sys.path:
+            sys.path.insert(0, str(base_dir))
+        from modules import vuln_kb
+        return vuln_kb.build_unified_findings(payload)
+    except Exception:
+        return []
 
 
 # ---------------- Word (.docx) Styling Helpers ----------------
@@ -721,14 +748,47 @@ def _embed_screenshots(doc: Document, report_dir: Path, items: list[dict[str, st
             doc.add_paragraph("")
 
 
+def _save_unified_cve_cwe_docx(report_dir: Path, target_label: str, unified: list[dict[str, Any]]) -> str | None:
+    if not unified:
+        return None
+    u_doc = _new_doc(
+        f"Detailed Vulnerability Reference (CVE/CWE, Impact & Mitigation) — {target_label}",
+        f"Total Enriched Findings: {len(unified)}",
+    )
+    _add_styled_table(
+        u_doc,
+        ["Severity", "Tool / CWE / CVE", "Title & Location", "Description, Impact, Mitigation & References"],
+        [
+            [
+                u["severity"],
+                f"{u['tool']}\n{u['cwe_id']} ({u['cwe_name']})" + (f"\nCVEs: {', '.join(u['cve_ids'])}" if u["cve_ids"] else ""),
+                f"{u['title']}\nTarget: {u['location']}",
+                f"Description: {u['description'][:240]}\nImpact: {u['impact']}\nMitigation: {u['mitigation']}\nRefs: " + ", ".join(r["url"] for r in u["references"][:2]),
+            ]
+            for u in unified[:150]
+        ],
+        [0.8, 1.5, 1.8, 2.9],
+    )
+    u_out = report_dir / "13_Detailed_CVE_CWE_Impact_Mitigation_Report.docx"
+    u_doc.save(u_out)
+    return u_out.name
+
+
 def generate_all_docx(report_dir: Path, target_host: str = "") -> list[str]:
+    if (report_dir / "api-report.json").exists():
+        return generate_api_docx(report_dir)
+    if (report_dir / "thickclient-report.json").exists():
+        return generate_thickclient_docx(report_dir)
+    if (report_dir / "mobile-report.json").exists():
+        return generate_mobile_docx(report_dir)
+
     data = collect_scan_data(report_dir, target_host)
     host = data["target_host"] or "Target"
     meta = data["meta"]
     scan_time = meta.get("timestamp", report_dir.name)
     web_url = meta.get("base_url", "-")
     auth_status = meta.get("auth_status", "Unauthenticated (Blackbox)")
-    wa = data["web_audit"]
+    wa = data.get("web_audit") or {}
     screenshots = wa.get("screenshots") or []
     generated: list[str] = []
 
@@ -1136,6 +1196,9 @@ def generate_all_docx(report_dir: Path, target_host: str = "") -> list[str]:
         generated.append(sast_out.name)
 
     (report_dir / "parsed-summary.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    u_name = _save_unified_cve_cwe_docx(report_dir, target_host, data.get("unified_findings") or [])
+    if u_name:
+        generated.append(u_name)
     return generated
 
 
@@ -1148,8 +1211,8 @@ def generate_mobile_docx(report_dir: Path) -> list[str]:
     mob = json.loads(mob_path.read_text(encoding="utf-8", errors="replace"))
     info = mob.get("app_info") or {}
     app_name = info.get("app_name") or info.get("file_name") or "MobileApp"
-    pkg = info.get("package") or "-"
-    score = mob.get("security_score", 0)
+    pkg = info.get("package") or info.get("package_name") or "-"
+    score = mob.get("security_score", info.get("security_score", 0))
     platform = info.get("platform", "Android")
     generated: list[str] = []
 
@@ -1177,7 +1240,7 @@ def generate_mobile_docx(report_dir: Path) -> list[str]:
     _add_styled_table(
         m_doc,
         ["Severity", "Finding", "Detail"],
-        [[f["severity"], f["title"], f["detail"]] for f in mob.get("manifest_findings", [])],
+        [[f.get("severity", "INFO"), f.get("title", "-"), f.get("detail") or f.get("description", "-")] for f in mob.get("manifest_findings", [])],
         [0.9, 2.5, 3.6],
     )
 
@@ -1185,7 +1248,7 @@ def generate_mobile_docx(report_dir: Path) -> list[str]:
     _add_styled_table(
         m_doc,
         ["Risk Level", "Permission"],
-        [[p["level"], p["permission"]] for p in mob.get("permissions", [])],
+        [[p.get("level") or p.get("status", "-"), p.get("permission") or p.get("name", "-")] for p in mob.get("permissions", [])],
         [1.4, 5.6],
     )
 
@@ -1194,7 +1257,7 @@ def generate_mobile_docx(report_dir: Path) -> list[str]:
         _add_styled_table(
             m_doc,
             ["Subject", "Issuer", "v1 / v2 / v3"],
-            [[c["subject"], c["issuer"], f"{c['v1']} / {c['v2']} / {c['v3']}"] for c in mob["certificates"]],
+            [[c.get("subject", "-"), c.get("issuer", "-"), f"{c.get('v1','-')} / {c.get('v2','-')} / {c.get('v3','-')}"] for c in mob["certificates"]],
             [2.8, 2.8, 1.4],
         )
 
@@ -1202,7 +1265,7 @@ def generate_mobile_docx(report_dir: Path) -> list[str]:
     _add_styled_table(
         m_doc,
         ["Severity", "Rule", "MASVS / CWE", "Count", "Sample Locations"],
-        [[f["severity"], f["description"][:140], f"{f['masvs']} {f['cwe']}".strip(), f["occurrences"], f["locations"]] for f in mob.get("mobsfscan_findings", [])],
+        [[f.get("severity", "INFO"), str(f.get("description") or f.get("title", "-"))[:140], f"{f.get('masvs','')} {f.get('cwe','')}".strip() or "-", f.get("occurrences", 1), f.get("locations") or f.get("file", "-")] for f in mob.get("mobsfscan_findings", [])],
         [0.8, 2.2, 1.3, 0.6, 2.1],
     )
 
@@ -1210,7 +1273,7 @@ def generate_mobile_docx(report_dir: Path) -> list[str]:
     _add_styled_table(
         m_doc,
         ["Type", "Location", "Masked Value", "Context"],
-        [[s["type"], s["location"], s["masked_value"], s["context"]] for s in mob.get("secrets", [])],
+        [[s.get("type", "-"), s.get("location") or s.get("file", "-"), s.get("masked_value") or s.get("masked", "-"), s.get("context", "-")] for s in mob.get("secrets", [])],
         [1.4, 1.8, 1.4, 2.4],
     )
     out0 = report_dir / "00_Mobile_MobSF_Report.docx"
@@ -1225,7 +1288,7 @@ def generate_mobile_docx(report_dir: Path) -> list[str]:
     _add_styled_table(
         sast_doc,
         ["Severity", "Rule ID", "Description", "CWE / MASVS", "Occurrences", "Locations"],
-        [[f["severity"], f["rule"], f["description"], f"{f['cwe']} / {f['masvs']}", f["occurrences"], f["locations"]] for f in mob.get("mobsfscan_findings", [])],
+        [[f.get("severity", "INFO"), f.get("rule", "-"), f.get("description") or f.get("title", "-"), f"{f.get('cwe','')} / {f.get('masvs','')}", f.get("occurrences", 1), f.get("locations") or f.get("file", "-")] for f in mob.get("mobsfscan_findings", [])],
         [0.7, 1.2, 2.0, 1.1, 0.6, 1.4],
     )
     out1 = report_dir / "01_MobSFScan_Code_SAST_Report.docx"
@@ -1241,7 +1304,7 @@ def generate_mobile_docx(report_dir: Path) -> list[str]:
     _add_styled_table(
         sec_doc,
         ["Type", "File / Location", "Masked Value", "Context"],
-        [[s["type"], s["location"], s["masked_value"], s["context"]] for s in mob.get("secrets", [])],
+        [[s.get("type", "-"), s.get("location") or s.get("file", "-"), s.get("masked_value") or s.get("masked", "-"), s.get("context", "-")] for s in mob.get("secrets", [])],
         [1.4, 1.8, 1.4, 2.4],
     )
     sec_doc.add_heading("2. Extracted URLs & API Endpoints", level=1)
@@ -1260,12 +1323,15 @@ def generate_mobile_docx(report_dir: Path) -> list[str]:
         generated.append(pdf_name)
 
     parsed_payload = collect_scan_data(report_dir, pkg)
+    u_name = _save_unified_cve_cwe_docx(report_dir, f"{app_name} ({pkg})", parsed_payload.get("unified_findings") or [])
+    if u_name:
+        generated.append(u_name)
     (report_dir / "parsed-summary.json").write_text(json.dumps(parsed_payload, indent=2), encoding="utf-8")
     return generated
 
 
 def _generate_mobile_mobsf_pdf(report_dir: Path, mob: dict[str, Any]) -> str | None:
-    """Renders a clean print-ready MobSF-style PDF report via Chrome/Edge headless --print-to-pdf."""
+    """Renders an official-style MobSF Static Analysis PDF report via Chrome/Edge headless."""
     browser_exe = ""
     for p in (
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -1281,96 +1347,132 @@ def _generate_mobile_mobsf_pdf(report_dir: Path, mob: dict[str, Any]) -> str | N
     app_name = str(info.get("app_name") or info.get("file_name") or "Mobile App")
     pkg = str(info.get("package") or "-")
     score = int(mob.get("security_score", 0) or 0)
-    score_color = "#16a34a" if score >= 75 else ("#d97706" if score >= 50 else "#dc2626")
+    grade = "LOW RISK" if score >= 80 else ("MEDIUM RISK" if score >= 50 else "HIGH RISK")
+    score_color = "#28a745" if score >= 80 else ("#f39c12" if score >= 50 else "#dc3545")
 
     def _sev_pill(sev: Any) -> str:
         s = str(sev or "INFO").upper()
-        bg = "#fee2e2;color:#991b1b" if ("CRIT" in s or "HIGH" in s) else ("#fef3c7;color:#92400e" if "MED" in s else "#dbeafe;color:#1e40af")
-        return f"<span style='display:inline-block;padding:2px 7px;border-radius:4px;font-size:10px;font-weight:700;background:{bg}'>{html.escape(s)}</span>"
+        bg = "#dc3545;color:#fff" if ("CRIT" in s or "HIGH" in s or "DANGER" in s) else ("#f39c12;color:#fff" if ("MED" in s or "WARN" in s) else ("#6c757d;color:#fff" if "PRIV" in s else "#17a2b8;color:#fff"))
+        return f"<span style='display:inline-block;white-space:nowrap;padding:2px 7px;border-radius:3px;font-size:9.5px;font-weight:700;background:{bg}'>{html.escape(s)}</span>"
 
-    mf_rows = "".join(
-        f"<tr><td>{_sev_pill(f.get('severity'))}</td><td><strong>{html.escape(str(f.get('title','-')))}</strong></td><td>{html.escape(str(f.get('detail','-')))}</td></tr>"
-        for f in mob.get("manifest_findings", [])
-    ) or "<tr><td colspan='3'>No manifest / Info.plist configuration issues flagged.</td></tr>"
+    # Enrich manifest + SAST + secrets for CWE, Impact & Remediation right inside MobSF PDF
+    try:
+        from modules import vuln_kb
+    except Exception:
+        vuln_kb = None
+
+    mf_rows = ""
+    for f in mob.get("manifest_findings", []):
+        enr = vuln_kb.enrich_finding(mode="Mobile", tool="Manifest/Plist", severity=f.get("severity", "INFO"), title=f.get("title", ""), raw_detail=f.get("detail", "")) if vuln_kb else {}
+        mf_rows += (
+            f"<tr><td style='width:90px'>{_sev_pill(f.get('severity'))}</td>"
+            f"<td><strong>{html.escape(str(f.get('title','-')))}</strong><br><small style='color:#475569'>{html.escape(enr.get('cwe_id',''))}</small></td>"
+            f"<td>{html.escape(str(f.get('detail','-')))}<br><small style='color:#0f5132'><strong>Fix:</strong> {html.escape(enr.get('mitigation',''))}</small></td></tr>"
+        )
+    mf_rows = mf_rows or "<tr><td colspan='3'>No manifest / Info.plist configuration issues flagged.</td></tr>"
+
+    cert_rows = "".join(
+        f"<tr><td>{html.escape(str(c.get('subject','-')))}</td><td>{html.escape(str(c.get('issuer','-')))}</td><td>v1:{c.get('v1')} v2:{c.get('v2')} v3:{c.get('v3')}</td></tr>"
+        for c in mob.get("certificates", [])
+    ) or "<tr><td colspan='3'>No APK v1/v2/v3 signing certificate details or iOS App Store signature used.</td></tr>"
+
+    comps = mob.get("components") or {}
+    comp_summary = (
+        f"Activities: <strong>{len(comps.get('activities', []))}</strong> &nbsp;|&nbsp; "
+        f"Services: <strong>{len(comps.get('services', []))}</strong> &nbsp;|&nbsp; "
+        f"Receivers: <strong>{len(comps.get('receivers', []))}</strong> &nbsp;|&nbsp; "
+        f"Providers: <strong>{len(comps.get('providers', []))}</strong>"
+    ) if comps else f"Platform: <strong>{html.escape(str(info.get('platform','-')))}</strong>"
 
     perm_rows = "".join(
-        f"<tr><td>{_sev_pill(p.get('level'))}</td><td><code>{html.escape(str(p.get('permission','-')))}</code></td></tr>"
+        f"<tr><td style='width:105px'>{_sev_pill(p.get('level'))}</td><td><code>{html.escape(str(p.get('permission','-')))}</code></td></tr>"
         for p in mob.get("permissions", [])
     ) or "<tr><td colspan='2'>No permissions recorded.</td></tr>"
 
-    sast_rows = "".join(
-        f"<tr><td>{_sev_pill(f.get('severity'))}</td><td><strong>{html.escape(str(f.get('rule','-')))}</strong><br><small>{html.escape(str(f.get('masvs','')))} {html.escape(str(f.get('cwe','')))}</small></td><td>{html.escape(str(f.get('description','-')))}</td><td>{html.escape(str(f.get('occurrences',1)))}</td><td><code>{html.escape(str(f.get('locations','-')))}</code></td></tr>"
-        for f in mob.get("mobsfscan_findings", [])
-    ) or "<tr><td colspan='5'>No MobSFScan SAST findings flagged.</td></tr>"
+    sast_rows = ""
+    for f in mob.get("mobsfscan_findings", []):
+        enr = vuln_kb.enrich_finding(mode="Mobile", tool="MobSFScan", severity=f.get("severity", "INFO"), title=f.get("rule", ""), raw_detail=f.get("description", ""), explicit_cwe=str(f.get("cwe", ""))) if vuln_kb else {}
+        sast_rows += (
+            f"<tr><td style='width:85px'>{_sev_pill(f.get('severity'))}</td>"
+            f"<td><strong>{html.escape(str(f.get('rule','-')))}</strong><br><small>{html.escape(str(f.get('masvs','')))} {html.escape(str(f.get('cwe','')))}</small></td>"
+            f"<td>{html.escape(str(f.get('description','-')))}<br><small style='color:#842029'><strong>Impact:</strong> {html.escape(enr.get('impact',''))}</small><br><small style='color:#0f5132'><strong>Mitigation:</strong> {html.escape(enr.get('mitigation',''))}</small></td>"
+            f"<td style='width:55px;text-align:center'>{html.escape(str(f.get('occurrences',1)))}</td>"
+            f"<td><code>{html.escape(str(f.get('locations','-')))}</code></td></tr>"
+        )
+    sast_rows = sast_rows or "<tr><td colspan='5'>No MobSFScan SAST findings flagged.</td></tr>"
 
     sec_rows = "".join(
-        f"<tr><td>{_sev_pill('HIGH')}</td><td>{html.escape(str(s.get('type','-')))}</td><td><code>{html.escape(str(s.get('location','-')))}</code></td><td><code>{html.escape(str(s.get('masked_value','-')))}</code></td></tr>"
+        f"<tr><td style='width:80px'>{_sev_pill('HIGH')}</td><td>{html.escape(str(s.get('type','-')))}</td><td><code>{html.escape(str(s.get('location','-')))}</code></td><td><code>{html.escape(str(s.get('masked_value','-')))}</code><br><small style='color:#0f5132'>CWE-798: Rotate key &amp; move off client binary.</small></td></tr>"
         for s in mob.get("secrets", [])
     ) or "<tr><td colspan='4'>No hardcoded secrets detected.</td></tr>"
 
     url_rows = "".join(
-        f"<tr><td>{idx}</td><td><code>{html.escape(str(u))}</code></td></tr>"
-        for idx, u in enumerate(mob.get("urls_endpoints", [])[:120], start=1)
+        f"<tr><td style='width:48px;text-align:center;white-space:nowrap'>{idx}</td><td><code>{html.escape(str(u))}</code></td></tr>"
+        for idx, u in enumerate(mob.get("urls_endpoints", [])[:150], start=1)
     ) or "<tr><td colspan='2'>No URLs or API endpoints extracted.</td></tr>"
 
     ms = mob.get("mobsf_server") or {}
     ox = mob.get("ostorlab") or {}
-    high_cnt = sum(1 for f in (mob.get("manifest_findings", []) + mob.get("mobsfscan_findings", [])) if str(f.get("severity", "")).upper() in ("CRITICAL", "HIGH"))
-    med_cnt = sum(1 for f in (mob.get("manifest_findings", []) + mob.get("mobsfscan_findings", [])) if str(f.get("severity", "")).upper() == "MEDIUM")
+    all_f = mob.get("manifest_findings", []) + mob.get("mobsfscan_findings", [])
+    high_cnt = sum(1 for f in all_f if str(f.get("severity", "")).upper() in ("CRITICAL", "HIGH")) + len(mob.get("secrets", []))
+    warn_cnt = sum(1 for f in all_f if str(f.get("severity", "")).upper() == "MEDIUM")
+    info_cnt = sum(1 for f in all_f if str(f.get("severity", "")).upper() in ("LOW", "INFO"))
 
     html_doc = f"""<!DOCTYPE html><html><head><meta charset='utf-8'><style>
-    @page {{ size: A4; margin: 14mm; }}
+    @page {{ size: A4; margin: 12mm; }}
     * {{ box-sizing: border-box; }}
-    body {{ font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 0; font-size: 11px; line-height: 1.45; }}
-    .banner {{ background: #0f172a; color: #f8fafc; padding: 16px 18px; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }}
-    .banner h1 {{ margin: 0; font-size: 18px; color: #38bdf8; }}
-    .banner .sub {{ font-size: 11px; color: #cbd5e1; margin-top: 3px; }}
-    .score-box {{ background: {score_color}; color: #fff; padding: 8px 14px; border-radius: 6px; text-align: center; font-weight: 700; min-width: 95px; }}
-    .score-box .num {{ font-size: 20px; display: block; }}
-    .kpis {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 14px; }}
-    .kpi {{ border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px; text-align: center; background: #f8fafc; }}
-    .kpi .v {{ font-size: 16px; font-weight: 700; color: #0284c7; }}
-    .kpi .l {{ font-size: 9.5px; color: #475569; }}
-    h2 {{ font-size: 13px; color: #0f172a; border-bottom: 2px solid #0284c7; padding-bottom: 4px; margin: 14px 0 8px; page-break-after: avoid; }}
-    table {{ width: 100%; border-collapse: collapse; margin-bottom: 10px; }}
-    th, td {{ border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; word-break: break-word; font-size: 10.5px; }}
-    th {{ background: #e2e8f0; color: #0f172a; font-weight: 700; }}
+    body {{ font-family: 'Segoe UI', Roboto, Arial, sans-serif; color: #212529; margin: 0; font-size: 10.5px; line-height: 1.45; background: #fff; }}
+    .mobsf-header {{ background: #24303c; color: #fff; padding: 14px 18px; border-bottom: 4px solid #17a2b8; display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }}
+    .mobsf-title {{ font-size: 18px; font-weight: 700; letter-spacing: 0.3px; }}
+    .mobsf-sub {{ font-size: 11px; color: #cbd5e1; margin-top: 3px; }}
+    .score-card {{ background: {score_color}; color: #fff; padding: 8px 14px; border-radius: 5px; text-align: center; min-width: 110px; }}
+    .score-card .big {{ font-size: 20px; font-weight: 800; display: block; }}
+    .sev-strip {{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 12px; }}
+    .sev-box {{ border: 1px solid #dee2e6; border-radius: 4px; padding: 7px; text-align: center; background: #f8f9fa; }}
+    .sev-box .num {{ font-size: 16px; font-weight: 700; display: block; }}
+    .sec-hdr {{ background: #e9ecef; color: #1f2d3d; font-size: 12.5px; font-weight: 700; padding: 6px 10px; border-left: 4px solid #17a2b8; margin: 12px 0 6px; page-break-after: avoid; }}
+    .comp-bar {{ background: #f8f9fa; border: 1px solid #dee2e6; padding: 7px 10px; border-radius: 4px; margin-bottom: 8px; }}
+    table {{ width: 100%; border-collapse: collapse; margin-bottom: 10px; table-layout: fixed; }}
+    th, td {{ border: 1px solid #dee2e6; padding: 6px 8px; text-align: left; vertical-align: top; word-wrap: break-word; overflow-wrap: anywhere; font-size: 10px; }}
+    th {{ background: #343a40; color: #fff; font-weight: 600; }}
     tr {{ break-inside: avoid; }}
-    code {{ font-family: Consolas, monospace; font-size: 10px; background: #f1f5f9; padding: 1px 3px; border-radius: 3px; }}
+    code {{ font-family: Consolas, monospace; font-size: 9.5px; background: #f1f3f5; padding: 1px 3px; border-radius: 2px; }}
     </style></head><body>
-    <div class='banner'>
+    <div class='mobsf-header'>
       <div>
-        <h1>TriGuard-Sec Mobile Security Assessment (MobSF PDF Report)</h1>
-        <div class='sub'>App: <strong>{html.escape(app_name)}</strong> &nbsp;|&nbsp; Package: <strong>{html.escape(pkg)}</strong> &nbsp;|&nbsp; Platform: <strong>{html.escape(str(info.get('platform','-')))}</strong></div>
+        <div class='mobsf-title'>MobSF — Mobile Security Static Analysis Report</div>
+        <div class='mobsf-sub'>App: <strong>{html.escape(app_name)}</strong> &nbsp;|&nbsp; Package: <strong>{html.escape(pkg)}</strong> &nbsp;|&nbsp; Platform: <strong>{html.escape(str(info.get('platform','-')))}</strong></div>
       </div>
-      <div class='score-box'><span class='num'>{score}/100</span>Security Score</div>
+      <div class='score-card'><span class='big'>{score}/100</span>{grade}</div>
     </div>
-    <div class='kpis'>
-      <div class='kpi'><div class='v'>{high_cnt}</div><div class='l'>High / Critical</div></div>
-      <div class='kpi'><div class='v'>{med_cnt}</div><div class='l'>Medium Risk</div></div>
-      <div class='kpi'><div class='v'>{len(mob.get('manifest_findings', []))}</div><div class='l'>Manifest / Plist</div></div>
-      <div class='kpi'><div class='v'>{len(mob.get('mobsfscan_findings', []))}</div><div class='l'>MobSFScan SAST</div></div>
-      <div class='kpi'><div class='v'>{len(mob.get('secrets', []))}</div><div class='l'>Secrets Found</div></div>
-      <div class='kpi'><div class='v'>{len(mob.get('urls_endpoints', []))}</div><div class='l'>Extracted URLs</div></div>
+    <div class='sev-strip'>
+      <div class='sev-box' style='border-top:3px solid #dc3545'><span class='num' style='color:#dc3545'>{high_cnt}</span>HIGH / SECRET</div>
+      <div class='sev-box' style='border-top:3px solid #f39c12'><span class='num' style='color:#d97706'>{warn_cnt}</span>WARNING / MED</div>
+      <div class='sev-box' style='border-top:3px solid #17a2b8'><span class='num' style='color:#0284c7'>{info_cnt}</span>INFO / LOW</div>
+      <div class='sev-box' style='border-top:3px solid #6c757d'><span class='num'>{len(mob.get('permissions', []))}</span>PERMISSIONS</div>
+      <div class='sev-box' style='border-top:3px solid #28a745'><span class='num' style='color:#16a34a'>{len(mob.get('urls_endpoints', []))}</span>URLS / APIS</div>
     </div>
-    <h2>1. Application &amp; File Information</h2>
+    <div class='sec-hdr'>1. FILE INFORMATION &amp; APP INFORMATION</div>
     <table><tbody>
-      <tr><th>App Name</th><td>{html.escape(app_name)}</td><th>Package / Bundle ID</th><td>{html.escape(pkg)}</td></tr>
-      <tr><th>Platform</th><td>{html.escape(str(info.get('platform','-')))}</td><th>Version / Build</th><td>{html.escape(str(info.get('version_name','-')))} ({html.escape(str(info.get('version_code','-')))})</td></tr>
-      <tr><th>Min / Target SDK</th><td>{html.escape(str(info.get('min_sdk','-')))} / {html.escape(str(info.get('target_sdk','-')))}</td><th>File Name</th><td>{html.escape(str(info.get('file_name','-')))}</td></tr>
+      <tr><th style='width:18%'>App Name</th><td style='width:32%'>{html.escape(app_name)}</td><th style='width:18%'>Package Name</th><td style='width:32%'>{html.escape(pkg)}</td></tr>
+      <tr><th>File Name</th><td>{html.escape(str(info.get('file_name','-')))}</td><th>Platform / Version</th><td>{html.escape(str(info.get('platform','-')))} &nbsp;v{html.escape(str(info.get('version_name','-')))} ({html.escape(str(info.get('version_code','-')))})</td></tr>
+      <tr><th>Min / Target SDK</th><td>{html.escape(str(info.get('min_sdk','-')))} / {html.escape(str(info.get('target_sdk','-')))}</td><th>Size (bytes)</th><td>{html.escape(str(info.get('size_bytes','-')))}</td></tr>
       <tr><th>MD5</th><td><code>{html.escape(str(info.get('md5','-')))}</code></td><th>SHA-256</th><td><code>{html.escape(str(info.get('sha256','-')))}</code></td></tr>
       <tr><th>MobSF Server</th><td>{html.escape(str(ms.get('status','-')))}</td><th>Ostorlab CLI</th><td>{html.escape(str(ox.get('status','-')))}</td></tr>
     </tbody></table>
-    <h2>2. Manifest / Info.plist &amp; App Transport Security Findings</h2>
-    <table><thead><tr><th>Severity</th><th>Finding</th><th>Detail</th></tr></thead><tbody>{mf_rows}</tbody></table>
-    <h2>3. App Permissions</h2>
-    <table><thead><tr><th>Risk Level</th><th>Permission</th></tr></thead><tbody>{perm_rows}</tbody></table>
-    <h2>4. MobSFScan Code SAST Analysis</h2>
-    <table><thead><tr><th>Severity</th><th>Rule / MASVS</th><th>Description</th><th>Count</th><th>Sample Locations</th></tr></thead><tbody>{sast_rows}</tbody></table>
-    <h2>5. Hardcoded Secrets &amp; Tokens (Masked)</h2>
-    <table><thead><tr><th>Severity</th><th>Type</th><th>File</th><th>Masked Value</th></tr></thead><tbody>{sec_rows}</tbody></table>
-    <h2>6. Extracted URLs &amp; Mobile API Endpoints</h2>
-    <table><thead><tr><th>#</th><th>Endpoint URL</th></tr></thead><tbody>{url_rows}</tbody></table>
+    <div class='sec-hdr'>2. SIGNER CERTIFICATE &amp; APPLICATION COMPONENTS</div>
+    <div class='comp-bar'>{comp_summary}</div>
+    <table><thead><tr><th>Subject</th><th>Issuer</th><th style='width:140px'>Signature Schemes</th></tr></thead><tbody>{cert_rows}</tbody></table>
+    <div class='sec-hdr'>3. APPLICATION PERMISSIONS</div>
+    <table><thead><tr><th style='width:105px'>Status</th><th>Permission / Privacy Usage</th></tr></thead><tbody>{perm_rows}</tbody></table>
+    <div class='sec-hdr'>4. MANIFEST / INFO.PLIST &amp; ATS ANALYSIS (WITH CWE &amp; FIX)</div>
+    <table><thead><tr><th style='width:90px'>Severity</th><th style='width:28%'>Issue / CWE</th><th>Description &amp; Mitigation</th></tr></thead><tbody>{mf_rows}</tbody></table>
+    <div class='sec-hdr'>5. CODE ANALYSIS (SAST — MOBSFSCAN &amp; MASVS)</div>
+    <table><thead><tr><th style='width:85px'>Severity</th><th style='width:22%'>Rule / MASVS / CWE</th><th>Issue, Impact &amp; Mitigation</th><th style='width:55px'>Hits</th><th style='width:20%'>Locations</th></tr></thead><tbody>{sast_rows}</tbody></table>
+    <div class='sec-hdr'>6. HARDCODED SECRETS &amp; SENSITIVE STRINGS (MASKED)</div>
+    <table><thead><tr><th style='width:80px'>Risk</th><th style='width:20%'>Secret Type</th><th style='width:24%'>Location</th><th>Masked Match &amp; Remediation</th></tr></thead><tbody>{sec_rows}</tbody></table>
+    <div class='sec-hdr'>7. EXTRACTED URLS, DOMAINS &amp; API ENDPOINTS</div>
+    <table><thead><tr><th style='width:48px'>#</th><th>Endpoint URL</th></tr></thead><tbody>{url_rows}</tbody></table>
     </body></html>"""
 
     out_pdf = report_dir / "MobSF_Report.pdf"
@@ -1514,6 +1616,9 @@ def generate_thickclient_docx(report_dir: Path) -> list[str]:
     generated.append(out2.name)
 
     parsed_payload = collect_scan_data(report_dir, fname)
+    u_name = _save_unified_cve_cwe_docx(report_dir, fname, parsed_payload.get("unified_findings") or [])
+    if u_name:
+        generated.append(u_name)
     (report_dir / "parsed-summary.json").write_text(json.dumps(parsed_payload, indent=2), encoding="utf-8")
     return generated
 
@@ -1620,7 +1725,7 @@ def generate_api_docx(report_dir: Path) -> list[str]:
         doc2,
         ["Severity", "Category", "Endpoint", "Issue & Remediation"],
         [
-            [f["severity"], f["category"], f["endpoint"], f"{f['title']}\nEvidence: {f['evidence']}\nFix: {f['remediation']}"]
+            [f.get("severity", "INFO"), f.get("category", "-"), f.get("endpoint", "-"), f"{f.get('title', '-')}\nEvidence: {f.get('evidence', f.get('detail', '-'))}\nFix: {f.get('remediation', '-')}"]
             for f in findings
         ],
         [0.8, 1.6, 1.8, 2.8],
@@ -1679,6 +1784,9 @@ def generate_api_docx(report_dir: Path) -> list[str]:
     generated.append(out2.name)
 
     parsed_payload = collect_scan_data(report_dir, base_url)
+    u_name = _save_unified_cve_cwe_docx(report_dir, base_url, parsed_payload.get("unified_findings") or [])
+    if u_name:
+        generated.append(u_name)
     (report_dir / "parsed-summary.json").write_text(json.dumps(parsed_payload, indent=2), encoding="utf-8")
     return generated
 

@@ -531,6 +531,9 @@ def get_scan_details(scan_id: str) -> dict[str, Any]:
     else:
         data = report_builder.collect_scan_data(scan_dir)
 
+    if "unified_findings" not in data:
+        data["unified_findings"] = report_builder._build_unified(data)
+
     data["docx_files"] = sorted(f.name for f in scan_dir.glob("*.docx"))
     data["pdf_files"] = sorted(f.name for f in scan_dir.glob("*.pdf"))
     return data

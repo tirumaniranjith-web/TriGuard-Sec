@@ -42,6 +42,9 @@ All modes include **automated visual evidence screenshots**, **separate Microsof
 ### 10. Automated Visual Evidence (Screenshots Tab & Embedded in `.docx`)
 ![Screenshots Tab](docs/screenshots/ui-screenshots-tab.png)
 
+### 11. Searchable CVE/CWE Vulnerability Report (Description, Impact, Mitigation & References)
+![Searchable CVE and CWE Findings Report](docs/screenshots/ui-vuln-search.png)
+
 ---
 
 ## Included Security Engines & Files
@@ -49,7 +52,7 @@ All modes include **automated visual evidence screenshots**, **separate Microsof
 | Tool / File | What It Does |
 | :--- | :--- |
 | **Nmap** | TCP port discovery, service/version detection (`-sV`), HTTP methods audit (`http-methods`), and SSL/TLS cipher grades & certificate validity (`ssl-enum-ciphers`, `ssl-cert`) |
-| **ffuf** | Directory discovery & Admin/Auth forced browsing (`/admin`, `/auth/v1`, `/api/v1/auth`, `/wp-admin`, `/graphql`, etc.) grouped by HTTP response status (`200`, `301`, `302`, `401`, `403`, etc.) with automatic soft-404 noise filtering |
+| **ffuf** | Directory discovery & Admin/Auth forced browsing (`/admin`, `/auth/v1`, `/api/v1/auth`, `/wp-admin`, `/graphql`, etc.) grouped by HTTP response status (`200`, `301`, `302`, `401`, `403`, etc.) with automatic false-positive suppression (drops any `(status, size)` or HTTP `403` cluster occurring `> 60` times) |
 | **Katana** | Fast endpoint crawler strictly scoped to the target domain (`-fs dn`) |
 | **Web Audit (`modules/web_audit.py`)** | HTTP security header audit, Software/Version inventory, **WordPress + Plugin/Theme/User enumeration**, **JS bundle scanning for API endpoints & masked secrets/DB strings**, and **automated headless browser PNG screenshots** |
 | **Nuclei** | SSL/TLS checks (`ssl/`) + tech/version detection + target-scoped CVE/exposure checks + WordPress templates + active DAST fuzzing (`-dast`) |
@@ -64,7 +67,7 @@ All modes include **automated visual evidence screenshots**, **separate Microsof
 | **Thick-Client Scanner (`modules/thickclient_scanner.py`)** | Defensive `.exe`/`.dll`/`.msi`/`.zip` audit: **Winchecksec** + **pefile** + **LIEF** (ASLR/DEP/CFG/SafeSEH), **Authenticode** (`signify`), **Mandiant capa** (capabilities) + **FLOSS** (stack/decoded strings), entropy/PDB/DLL imports, **YARA**, `.config` checks & masked secrets/URLs |
 | **`Launch_Security_UI.bat` / `ui/`** | Auto-restarting local FastAPI Web Dashboard (`http://127.0.0.1:8787`) with **`? Help & Steps`** guide and collapsible **Latest Critical CVEs & Alerts** ticker |
 | **`run-scan.ps1`** | Unified PowerShell CLI orchestrator |
-| **`report_builder.py`** | Builds separate formatted Word (`.docx`) reports with embedded screenshots |
+| **`report_builder.py` & `modules/vuln_kb.py`** | Enriches findings across Web, API, Mobile, and Thick Client with **CVE/CWE mappings, Description, Impact, Mitigation, and official Reference links**, generates separate formatted Word (`.docx`) reports (`13_Detailed_CVE_CWE_Impact_Mitigation_Report.docx`), and produces official-layout `MobSF_Report.pdf` reports |
 | **`install.ps1`** | One-command Windows installer for a fresh PC |
 
 ---
