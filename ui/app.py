@@ -880,6 +880,40 @@ def get_scan_details(scan_id: str) -> dict[str, Any]:
     if "unified_findings" not in data:
         data["unified_findings"] = report_builder._build_unified(data)
 
+    # Normalize legacy parsed-summary.json fields so older scans render safely
+    if not data.get("scan_type"):
+        data["scan_type"] = (
+            "api" if data.get("api_scan")
+            else ("mobile" if data.get("mobile")
+                  else ("thickclient" if data.get("thickclient") else "web"))
+        )
+    if data["scan_type"] == "web":
+        nmap_obj = data.get("nmap") or {}
+        if not isinstance(nmap_obj, dict):
+            nmap_obj = {}
+        nmap_obj.setdefault("ports", [])
+        nmap_obj.setdefault("ciphers", [])
+        nmap_obj.setdefault("certs", [])
+        nmap_obj.setdefault("http_methods", [])
+        nmap_obj.setdefault("server_headers", [])
+        nmap_obj.setdefault("tls_warnings", [])
+        data["nmap"] = nmap_obj
+
+        ffuf_obj = data.get("ffuf") or {}
+        if not isinstance(ffuf_obj, dict):
+            ffuf_obj = {}
+        ffuf_obj.setdefault("items", [])
+        ffuf_obj.setdefault("admin_hits", [])
+        ffuf_obj.setdefault("noise_filtered", 0)
+        ffuf_obj.setdefault("status_counts", {})
+        data["ffuf"] = ffuf_obj
+
+        for k in ("nuclei", "zap", "wapiti", "burp", "nikto", "offat", "software_inventory", "dalfox", "arjun", "gitleaks", "semgrep", "trivy", "idor"):
+            if not isinstance(data.get(k), list):
+                data[k] = []
+        if not isinstance(data.get("web_audit"), dict):
+            data["web_audit"] = {}
+
     docx_list = sorted(f.name for f in scan_dir.glob("*.docx"))
     data["docx_files"] = docx_list
     data["pdf_files"] = sorted(f.name for f in scan_dir.glob("*.pdf"))
@@ -911,6 +945,13 @@ def rebuild_docx(scan_id: str) -> dict[str, Any]:
     else:
         files = report_builder.generate_all_docx(scan_dir)
     return {"generated": files}
+
+
+@app.post("/api/scans/{scan_id}/certin-report")
+def generate_certin_report(scan_id: str) -> dict[str, Any]:
+    scan_dir = _safe_scan_dir(scan_id)
+    fname = report_builder.generate_certin_docx(scan_dir)
+    return {"filename": fname, "download_url": f"/api/scans/{scan_id}/download/{fname}"}
 
 
 @app.get("/api/scans/{scan_id}/download/{filename}")

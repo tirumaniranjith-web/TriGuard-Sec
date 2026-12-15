@@ -441,6 +441,7 @@
         <div id="activeSubtitle" class="muted">Per-tool results, Greybox true-positive tiers, screenshots, and separate Word (.docx) downloads.</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button id="certinBtn" class="btn-ok" onclick="downloadCertInReport()" style="display:none;padding:7px 11px;font-size:12px;">CERT-In Report (.docx)</button>
         <button id="rerunHeaderBtn" class="btn-secondary" onclick="rerunScan(event, currentScanId)" style="display:none;border:1px solid var(--accent);">Rerun Same Scan</button>
         <button id="rebuildBtn" class="btn-secondary" onclick="rebuildDocx()" style="display:none;">Regenerate Word (.docx) Reports</button>
       </div>
@@ -694,6 +695,8 @@ function sevBadge(sev) {
 let lastLogText = "Ready. Configure target above and click Start Scan.";
 let lastStageText = "Stage: Idle";
 let wasRunning = false;
+let lastCompletedAutoSelectId = "";
+let lastScanListMarkup = "";
 let liveRefreshTick = 0;
 
 function openLiveTab() {
@@ -783,8 +786,9 @@ async function pollStatus() {
           if (full) full.textContent = lastLogText;
         }
       }
-      if (wasRunning || (st.scan_id && st.scan_id !== currentScanId && st.exit_code !== null)) {
+      if (wasRunning || (st.scan_id && st.scan_id !== lastCompletedAutoSelectId && st.exit_code !== null)) {
         wasRunning = false;
+        lastCompletedAutoSelectId = st.scan_id || "";
         await loadScans();
         if (st.scan_id) {
           await selectScan(st.scan_id, true);
@@ -960,6 +964,7 @@ async function deleteScan(event, scanId) {
     document.getElementById("activeTitle").textContent = "Select a scan from Scan History";
     document.getElementById("activeSubtitle").textContent = "Per-tool results, Greybox true-positive tiers, screenshots, and separate Word (.docx) downloads.";
     document.getElementById("rebuildBtn").style.display = "none";
+    document.getElementById("certinBtn").style.display = "none";
     document.getElementById("rerunHeaderBtn").style.display = "none";
     document.getElementById("scanStatusBanner").style.display = "none";
     renderTab();
@@ -988,10 +993,11 @@ async function loadScans() {
 
   const list = document.getElementById("scanList");
   if (!scans.length) {
+    lastScanListMarkup = "";
     list.innerHTML = `<div class="muted">No scans yet.</div>`;
     return;
   }
-  list.innerHTML = scans.map(s => {
+  const newMarkup = scans.map(s => {
     const st = (s.exec_status || "completed").toLowerCase();
     const stBadgeCls = st === "completed" ? "b-ok" : (st === "running" ? "b-low" : (st === "paused" || st === "stopped" ? "b-med" : "b-high"));
     const stLabel = st.toUpperCase();
@@ -999,7 +1005,7 @@ async function loadScans() {
       ? (s.error || s.stage || "")
       : (st === "running" || st === "paused" ? (s.stage || "") : "");
     return `
-    <div class="scan-item ${s.scan_id === currentScanId ? 'active' : ''}" onclick="selectScan('${esc(s.scan_id)}')">
+    <div class="scan-item" data-scan-id="${esc(s.scan_id)}" onclick="selectScan('${esc(s.scan_id)}')">
       <div style="min-width:0;flex:1;">
         <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
           <span class="badge ${s.scan_type==='api'?'b-ok':(s.scan_type==='mobile'?'b-med':(s.scan_type==='thickclient'?'b-high':'b-low'))}">${esc((s.scan_type||'web').toUpperCase())}</span>
@@ -1016,6 +1022,13 @@ async function loadScans() {
     </div>
   `;
   }).join("");
+  if (newMarkup !== lastScanListMarkup) {
+    lastScanListMarkup = newMarkup;
+    list.innerHTML = newMarkup;
+  }
+  document.querySelectorAll(".scan-item").forEach(el => {
+    el.classList.toggle("active", el.getAttribute("data-scan-id") === currentScanId);
+  });
   if (!currentScanId && scans.length) {
     selectScan(scans[0].scan_id);
   }
@@ -1063,6 +1076,7 @@ async function selectScan(scanId, preserveTab = false) {
         ? `Folder: ${scanId}  •  Platform: ${currentData.mobile?.app_info?.platform || 'Mobile'}  •  Package: ${currentData.target_host}`
         : `Folder: ${scanId}  •  Web URL: ${currentData.meta?.base_url || 'N/A'}  •  Auth: ${currentData.meta?.auth_status || 'Blackbox'}`));
   document.getElementById("rebuildBtn").style.display = "inline-block";
+  document.getElementById("certinBtn").style.display = "inline-block";
   document.getElementById("rerunHeaderBtn").style.display = "inline-block";
   const ss = currentData.scan_status || {};
   const stName = (ss.status || "completed").toLowerCase();
@@ -1089,11 +1103,34 @@ async function selectScan(scanId, preserveTab = false) {
     <div style="display:flex;gap:6px;flex-wrap:wrap;">${bannerActions}</div>
   `;
   document.querySelectorAll(".scan-item").forEach(el => {
-    el.classList.toggle("active", el.textContent.includes(scanId));
+    el.classList.toggle("active", el.getAttribute("data-scan-id") === scanId || el.textContent.includes(scanId));
   });
   if (!preserveTab) toggleHelpGuide(false);
   renderTab();
   renderCveTicker();
+}
+
+async function downloadCertInReport() {
+  if (!currentScanId) return;
+  const btn = document.getElementById("certinBtn");
+  btn.disabled = true;
+  btn.textContent = "Generating CERT-In...";
+  try {
+    const res = await fetch(`/api/scans/${encodeURIComponent(currentScanId)}/certin-report`, { method: "POST" });
+    const out = await res.json();
+    if (!res.ok) {
+      alert(out.detail || "Failed to generate CERT-In report");
+      return;
+    }
+    await loadScans();
+    await selectScan(currentScanId, true);
+    if (out.download_url) {
+      window.location.href = out.download_url;
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "CERT-In Report (.docx)";
+  }
 }
 
 async function rebuildDocx() {
@@ -1527,17 +1564,17 @@ function renderTab() {
       <div class="dl-grid">${docxCards}</div>
     `;
   } else if (currentTab === "nmap") {
-    const rows = d.nmap.ports.map(p =>
+    const rows = (d.nmap?.ports || []).map(p =>
       `<tr><td><strong>${esc(p.port)}</strong></td><td>${esc(p.service)}</td><td>${esc(p.version)}</td></tr>`
     ).join("") || `<tr><td colspan="3" class="muted">No open ports recorded.</td></tr>`;
 
-    const srvRows = (d.nmap.server_headers || []).map(h =>
+    const srvRows = (d.nmap?.server_headers || []).map(h =>
       `<tr><td>Nmap ${esc(h.script)} (Port ${esc(h.port)})</td><td>${esc(h.value)}</td></tr>`
     ).concat((wa.server_audit?.software_hints || []).map(s =>
       `<tr><td>${esc(s.source)}</td><td>${esc(s.software)}</td></tr>`
     )).join("") || `<tr><td colspan="2" class="muted">No server version headers disclosed.</td></tr>`;
 
-    const mRows = (d.nmap.http_methods || []).map(m =>
+    const mRows = (d.nmap?.http_methods || []).map(m =>
       `<tr><td>Nmap Port ${esc(m.port)}</td><td>${esc(m.output)}</td></tr>`
     ).concat((wa.server_audit?.allowed_methods || []).length
       ? [`<tr><td>HTTP OPTIONS Allow</td><td>${esc(wa.server_audit.allowed_methods.join(", "))}</td></tr>`] : []
@@ -1554,12 +1591,12 @@ function renderTab() {
       <table><thead><tr><th>Source / Probe</th><th>Allowed / Observed Result</th></tr></thead><tbody>${mRows}</tbody></table>
     `;
   } else if (currentTab === "ssl") {
-    const certRows = d.nmap.certs.map(c =>
+    const certRows = (d.nmap?.certs || []).map(c =>
       `<tr><td>${esc(c.port)}</td><td>${esc(c.subject_cn)}</td><td>${esc(c.issuer)}</td><td>${esc(c.pubkey || '-')}</td><td>${esc(c.not_before)} → ${esc(c.not_after)}</td></tr>`
     ).join("") || `<tr><td colspan="5" class="muted">No SSL certificates recorded.</td></tr>`;
 
-    const weakList = (d.nmap.ciphers || []).filter(c => c.is_weak || c.protocol.includes("1.0") || c.protocol.includes("1.1") || ["B","C","D","E","F"].includes(c.strength));
-    const goodList = (d.nmap.ciphers || []).filter(c => !(c.is_weak || c.protocol.includes("1.0") || c.protocol.includes("1.1") || ["B","C","D","E","F"].includes(c.strength)));
+    const weakList = (d.nmap?.ciphers || []).filter(c => c.is_weak || String(c.protocol || "").includes("1.0") || String(c.protocol || "").includes("1.1") || ["B","C","D","E","F"].includes(c.strength));
+    const goodList = (d.nmap?.ciphers || []).filter(c => !(c.is_weak || String(c.protocol || "").includes("1.0") || String(c.protocol || "").includes("1.1") || ["B","C","D","E","F"].includes(c.strength)));
 
     const renderCipherRows = (list, isWeak) => list.map(c =>
       `<tr><td>${esc(c.port)}</td><td>${isWeak ? `<span class="badge b-high">${esc(c.protocol)}</span>` : esc(c.protocol)}</td><td>${esc(c.cipher)}</td><td>${esc(c.kex)}</td><td>${isWeak ? `<span class="badge b-high">${esc(c.strength)}</span>` : `<span class="badge b-ok">${esc(c.strength)}</span>`}</td><td>${esc(c.reason || (isWeak ? 'Weak' : 'Strong'))}</td></tr>`

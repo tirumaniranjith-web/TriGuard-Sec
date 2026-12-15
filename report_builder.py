@@ -748,6 +748,276 @@ def _embed_screenshots(doc: Document, report_dir: Path, items: list[dict[str, st
             doc.add_paragraph("")
 
 
+def generate_certin_docx(report_dir: Path, data: dict[str, Any] | None = None) -> str:
+    """Generate a complete CERT-In VAPT Security Audit Report (.docx) across Web, API, Mobile, or Thick-Client scans."""
+    if data is None:
+        summary_file = report_dir / "parsed-summary.json"
+        if summary_file.exists():
+            try:
+                data = json.loads(summary_file.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                data = collect_scan_data(report_dir)
+        else:
+            data = collect_scan_data(report_dir)
+
+    if "unified_findings" not in data:
+        data["unified_findings"] = _build_unified(data)
+
+    meta = data.get("meta") or {}
+    scan_type = str(
+        data.get("scan_type")
+        or meta.get("scan_type")
+        or ("api" if data.get("api_scan") else ("mobile" if data.get("mobile") else ("thickclient" if data.get("thickclient") else "web")))
+    ).lower()
+    target_host = data.get("target_host") or meta.get("target_host") or report_dir.name
+    scan_time = meta.get("timestamp") or report_dir.name.split("_")[0]
+    unified = list(data.get("unified_findings") or [])
+
+    sev_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
+    unified.sort(key=lambda u: (sev_order.get(str(u.get("severity", "INFO")).upper(), 5), str(u.get("title", ""))))
+
+    counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "INFO": 0}
+    for u in unified:
+        sv = str(u.get("severity", "INFO")).upper()
+        counts[sv] = counts.get(sv, 0) + 1
+
+    if counts["CRITICAL"] > 0:
+        overall_posture = "CRITICAL RISK — Immediate Remediation Required"
+    elif counts["HIGH"] > 0:
+        overall_posture = "HIGH RISK — Priority Remediation Required"
+    elif counts["MEDIUM"] > 0:
+        overall_posture = "MODERATE RISK — Planned Remediation Recommended"
+    elif counts["LOW"] > 0:
+        overall_posture = "LOW RISK — Hardening Recommended"
+    else:
+        overall_posture = "GOOD / INFORMATIONAL — No High/Medium Vulnerabilities Flagged"
+
+    mode_labels = {
+        "web": "Web Application Security Assessment (VAPT)",
+        "api": "API / Postman Security Assessment (OWASP API Top 10)",
+        "mobile": "Mobile Application Security Assessment (.apk / .aab / .ipa)",
+        "thickclient": "Thick-Client Desktop Application Security Assessment",
+    }
+    doc = _new_doc(
+        f"CERT-In Security Audit & VAPT Report — {target_host}",
+        f"{mode_labels.get(scan_type, 'Security Assessment')}  |  Scan ID: {report_dir.name}  |  Posture: {overall_posture}",
+    )
+
+    # Document Control Block
+    doc.add_heading("Document Control & Audit Scope Metadata", level=1)
+    target_scope = (
+        (data.get("api_scan") or {}).get("base_url")
+        if scan_type == "api"
+        else meta.get("base_url") or target_host
+    )
+    auth_mode = (
+        (data.get("api_scan") or {}).get("auth_mode")
+        if scan_type == "api"
+        else meta.get("auth_status") or "Blackbox / Static Analysis"
+    )
+    _add_styled_table(
+        doc,
+        ["Document Field", "Audit Details"],
+        [
+            ["Document Reference ID", f"TRIGUARD-CERTIN-{report_dir.name}"],
+            ["Report Standard", "CERT-In Security Auditing Guidelines / VAPT Observation Format"],
+            ["Assessment Category", mode_labels.get(scan_type, scan_type.upper())],
+            ["Target Scope / Asset", str(target_scope or target_host)],
+            ["Authentication Context", str(auth_mode)],
+            ["Audit Date / Scan ID", f"{scan_time} ({report_dir.name})"],
+            ["Auditing Toolchain", "TriGuard-Sec Automated Security Suite"],
+            ["Total Findings Reported", f"{len(unified)} (Critical: {counts['CRITICAL']}, High: {counts['HIGH']}, Medium: {counts['MEDIUM']}, Low: {counts['LOW']}, Info: {counts['INFO']})"],
+            ["Overall Risk Posture", overall_posture],
+            ["Confidentiality Classification", "CONFIDENTIAL — For Authorized Asset Owners Only"],
+        ],
+        [2.3, 4.7],
+    )
+
+    # 1. Executive Summary
+    doc.add_heading("1. Executive Summary & Risk Distribution", level=1)
+    doc.add_paragraph(
+        f"An automated Security Assessment / Vulnerability Assessment and Penetration Testing (VAPT) engagement was "
+        f"performed on '{target_host}' ({mode_labels.get(scan_type, scan_type)}). Findings have been correlated, "
+        f"mapped to CWE/CVE identifiers, and structured according to CERT-In VAPT reporting guidelines with clear "
+        f"risk severity, business impact, and actionable remediation."
+    )
+    _add_styled_table(
+        doc,
+        ["Severity Level", "Findings Count", "Recommended Remediation SLA (CERT-In Alignment)", "Action Priority"],
+        [
+            ["CRITICAL", str(counts["CRITICAL"]), "Immediate (Within 24 – 48 Hours)", "P0 — Emergency Patch / Mitigation"],
+            ["HIGH", str(counts["HIGH"]), "Short Term (Within 7 Calendar Days)", "P1 — Urgent Remediation"],
+            ["MEDIUM", str(counts["MEDIUM"]), "Medium Term (Within 30 Calendar Days)", "P2 — Scheduled Fix"],
+            ["LOW", str(counts["LOW"]), "Standard Cycle (Within 90 Calendar Days)", "P3 — Hardening"],
+            ["INFO", str(counts["INFO"]), "Defense-in-Depth / Advisory", "Best Practice Alignment"],
+            ["TOTAL", str(len(unified)), "-", "-"],
+        ],
+        [1.1, 1.0, 2.7, 2.2],
+    )
+
+    # 2. Scope & Target Asset Details
+    doc.add_heading("2. Scope, Tested Assets & Technology Inventory", level=1)
+    if scan_type == "api":
+        ap = data.get("api_scan") or {}
+        reqs = ap.get("requests") or []
+        _add_styled_table(
+            doc,
+            ["API Assessment Parameter", "Observed Value"],
+            [
+                ["Base API URL", str(ap.get("base_url", "-"))],
+                ["Collection / Spec", str(ap.get("collection_name", "-"))],
+                ["Auth Mode Tested", str(ap.get("auth_mode", "none"))],
+                ["Total Endpoints Exercised", str(len(reqs))],
+                ["API Security Score", f"{ap.get('security_score', '-')} / 100"],
+                ["Exposed Specs Found", str(len(ap.get("discovered_specs", [])))],
+            ],
+            [2.4, 4.6],
+        )
+    elif scan_type == "mobile":
+        mob = data.get("mobile") or {}
+        info = mob.get("app_info") or {}
+        _add_styled_table(
+            doc,
+            ["Mobile Application Property", "Observed Value"],
+            [
+                ["Application Name", str(info.get("app_name", "-"))],
+                ["Package / Bundle ID", str(info.get("package") or info.get("package_name") or target_host)],
+                ["Platform / Version", f"{info.get('platform','-')} {info.get('version_name','-')} ({info.get('version_code','-')})"],
+                ["Min / Target SDK", f"{info.get('min_sdk','-')} / {info.get('target_sdk','-')}"],
+                ["SHA-256 Digest", str(info.get("sha256", "-"))],
+                ["Mobile Security Score", f"{mob.get('security_score', info.get('security_score', '-'))} / 100"],
+                ["Permissions / Extracted URLs", f"{len(mob.get('permissions', []))} permissions, {len(mob.get('urls_endpoints', []))} endpoints"],
+            ],
+            [2.4, 4.6],
+        )
+    elif scan_type == "thickclient":
+        tc = data.get("thickclient") or {}
+        binfo = tc.get("binary_info") or {}
+        sig = tc.get("signature") or {}
+        _add_styled_table(
+            doc,
+            ["Thick-Client Binary Property", "Observed Value"],
+            [
+                ["File Name", str(binfo.get("file_name", target_host))],
+                ["Binary Type & Architecture", f"{binfo.get('binary_type','-')} / {binfo.get('architecture','-')}"],
+                ["SHA-256 Digest", str(binfo.get("sha256", "-"))],
+                ["Authenticode Signature", f"{sig.get('status','-')} (Signer: {sig.get('signer','-')})"],
+                ["Hardening Score", f"{tc.get('security_score', '-')} / 100"],
+                ["Imported DLLs / Sections", f"{len(tc.get('imported_dlls', []))} DLLs, {len(tc.get('sections', []))} PE sections"],
+            ],
+            [2.4, 4.6],
+        )
+    else:
+        nmap = data.get("nmap") or {}
+        ports = nmap.get("ports") or []
+        ciphers = nmap.get("ciphers") or []
+        weak_cnt = sum(1 for c in ciphers if c.get("is_weak"))
+        ffuf = data.get("ffuf") or {}
+        _add_styled_table(
+            doc,
+            ["Web Attack Surface Metric", "Observed Result"],
+            [
+                ["Target Host / Base URL", f"{target_host} ({meta.get('base_url', '-')})"],
+                ["Open TCP Ports (Nmap)", ", ".join(f"{p.get('port')}/{p.get('service')}" for p in ports[:20]) or "None recorded"],
+                ["SSL/TLS Cipher Posture", f"{len(ciphers)} total cipher(s) ({weak_cnt} weak/deprecated)"],
+                ["Clean Discovered Paths", f"{len(ffuf.get('items') or [])} valid paths ({ffuf.get('noise_filtered', 0)} false positives suppressed)"],
+                ["Software Inventory Items", f"{len(data.get('software_inventory') or [])} detected software/framework components"],
+            ],
+            [2.4, 4.6],
+        )
+
+    # 3. CERT-In Vulnerability Summary Matrix
+    doc.add_heading("3. Vulnerability Summary Matrix (CERT-In Audit Format)", level=1)
+    matrix_rows: list[list[str]] = []
+    for idx, u in enumerate(unified, start=1):
+        vid = f"VULN-{idx:03d}"
+        cwe_cve = u.get("cwe_id", "CWE")
+        if u.get("cve_ids"):
+            cwe_cve = f"{cwe_cve}\n{', '.join(u['cve_ids'][:3])}"
+        matrix_rows.append([
+            str(idx),
+            vid,
+            str(u.get("title", "-"))[:90],
+            str(u.get("severity", "INFO")),
+            cwe_cve,
+            str(u.get("location", "-"))[:90],
+            "Open",
+        ])
+    _add_styled_table(
+        doc,
+        ["Sl.", "Vuln ID", "Vulnerability Observation", "Severity", "CWE / CVE", "Affected Asset", "Status"],
+        matrix_rows,
+        [0.45, 0.8, 1.9, 0.75, 1.0, 1.45, 0.65],
+    )
+
+    # 4. Detailed Technical Findings (CERT-In Standard Observation Cards)
+    doc.add_heading("4. Detailed Technical Findings & Remediation Plan", level=1)
+    if not unified:
+        doc.add_paragraph("No vulnerabilities were flagged in this scan execution.")
+    sla_map = {
+        "CRITICAL": "Immediate (24–48 Hours)",
+        "HIGH": "7 Calendar Days",
+        "MEDIUM": "30 Calendar Days",
+        "LOW": "90 Calendar Days",
+        "INFO": "Advisory / Next Release",
+    }
+    for idx, u in enumerate(unified, start=1):
+        vid = f"VULN-{idx:03d}"
+        sev = str(u.get("severity", "INFO")).upper()
+        doc.add_heading(f"{vid}: {u.get('title', 'Security Observation')} [{sev}]", level=2)
+        cwe_text = f"{u.get('cwe_id', 'CWE')} — {u.get('cwe_name', '')}".strip(" —")
+        if u.get("cve_ids"):
+            cwe_text += f" | CVEs: {', '.join(u['cve_ids'])}"
+        refs_text = "\n".join(f"{r.get('label', 'Ref')}: {r.get('url', '')}" for r in (u.get("references") or [])) or "-"
+        _add_styled_table(
+            doc,
+            ["CERT-In Observation Field", "Technical Details"],
+            [
+                ["Vulnerability ID & Status", f"{vid}  |  Status: Open  |  Severity: {sev} (SLA: {sla_map.get(sev, 'Best Practice')})"],
+                ["CWE / CVE Classification", cwe_text],
+                ["Detection Engine", str(u.get("tool", u.get("mode", "Scanner")))],
+                ["Affected URL / Component", str(u.get("location", "-"))],
+                ["Description & Root Cause", str(u.get("description", "-"))],
+                ["Security & Business Impact", str(u.get("impact", "-"))],
+                ["Recommended Mitigation", str(u.get("mitigation", "-"))],
+                ["Authoritative References", refs_text],
+            ],
+            [2.0, 5.0],
+        )
+
+    # 5. Visual Evidence (if available)
+    shots = (data.get("web_audit") or {}).get("screenshots") or (data.get("thickclient") or {}).get("screenshots") or []
+    if shots:
+        _embed_screenshots(doc, report_dir, shots)
+
+    # 6. CWE Grouping & Closure Sign-Off Recommendation
+    doc.add_heading("6. Weakness Category Summary & Re-Testing Sign-Off", level=1)
+    cwe_counts: Counter[str] = Counter()
+    for u in unified:
+        key = f"{u.get('cwe_id', 'CWE')} ({u.get('cwe_name', 'Security Weakness')})"
+        cwe_counts[key] += 1
+    _add_styled_table(
+        doc,
+        ["Weakness Classification (CWE)", "Total Observations"],
+        [[k, str(v)] for k, v in cwe_counts.most_common()],
+        [5.4, 1.6],
+    )
+    _add_styled_table(
+        doc,
+        ["Audit Closure Phase", "Responsibility", "Verification Requirement"],
+        [
+            ["1. Initial VAPT Report Delivery", "Security Testing Team (TriGuard-Sec)", "Complete list of Open observations delivered with CWE & remediation guidance."],
+            ["2. Patch Implementation", "Application / Infrastructure Owners", "Apply remediations according to CERT-In severity SLAs above."],
+            ["3. Confirmatory Re-Testing", "Security Testing Team (TriGuard-Sec)", "Rerun TriGuard-Sec scan & verify Open observations transition to Closed."],
+        ],
+        [1.9, 2.0, 3.1],
+    )
+
+    out_path = report_dir / "14_CERT_IN_Security_Audit_Report.docx"
+    doc.save(out_path)
+    return out_path.name
+
+
 def _save_unified_cve_cwe_docx(report_dir: Path, target_label: str, unified: list[dict[str, Any]]) -> str | None:
     if not unified:
         return None
@@ -1199,6 +1469,9 @@ def generate_all_docx(report_dir: Path, target_host: str = "") -> list[str]:
     u_name = _save_unified_cve_cwe_docx(report_dir, target_host, data.get("unified_findings") or [])
     if u_name:
         generated.append(u_name)
+    cert_name = generate_certin_docx(report_dir, data)
+    if cert_name:
+        generated.append(cert_name)
     return generated
 
 
@@ -1326,6 +1599,9 @@ def generate_mobile_docx(report_dir: Path) -> list[str]:
     u_name = _save_unified_cve_cwe_docx(report_dir, f"{app_name} ({pkg})", parsed_payload.get("unified_findings") or [])
     if u_name:
         generated.append(u_name)
+    cert_name = generate_certin_docx(report_dir, parsed_payload)
+    if cert_name:
+        generated.append(cert_name)
     (report_dir / "parsed-summary.json").write_text(json.dumps(parsed_payload, indent=2), encoding="utf-8")
     return generated
 
@@ -1619,6 +1895,9 @@ def generate_thickclient_docx(report_dir: Path) -> list[str]:
     u_name = _save_unified_cve_cwe_docx(report_dir, fname, parsed_payload.get("unified_findings") or [])
     if u_name:
         generated.append(u_name)
+    cert_name = generate_certin_docx(report_dir, parsed_payload)
+    if cert_name:
+        generated.append(cert_name)
     (report_dir / "parsed-summary.json").write_text(json.dumps(parsed_payload, indent=2), encoding="utf-8")
     return generated
 
@@ -1787,6 +2066,9 @@ def generate_api_docx(report_dir: Path) -> list[str]:
     u_name = _save_unified_cve_cwe_docx(report_dir, base_url, parsed_payload.get("unified_findings") or [])
     if u_name:
         generated.append(u_name)
+    cert_name = generate_certin_docx(report_dir, parsed_payload)
+    if cert_name:
+        generated.append(cert_name)
     (report_dir / "parsed-summary.json").write_text(json.dumps(parsed_payload, indent=2), encoding="utf-8")
     return generated
 
