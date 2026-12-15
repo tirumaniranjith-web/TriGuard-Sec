@@ -170,16 +170,6 @@
       background: var(--panel); border: 1px solid var(--accent); border-radius: 10px;
       max-width: 720px; width: 100%; max-height: 85vh; overflow-y: auto; padding: 18px;
     }
-    .vuln-quickbar {
-      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-      margin-bottom: 12px; padding: 8px 10px;
-      background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
-    }
-    .vuln-quickbar input {
-      flex: 1; min-width: 220px; background: #020617; border: 1px solid var(--border);
-      padding: 7px 10px; border-radius: 6px; font-size: 12.5px; color: var(--text);
-    }
-    .vuln-quickbar input:focus { outline: none; border-color: var(--accent); }
     .finding-card {
       background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
       padding: 14px; margin-bottom: 12px;
@@ -436,13 +426,6 @@
       <button id="rebuildBtn" class="btn-secondary" onclick="rebuildDocx()" style="display:none;">Regenerate Word (.docx) Reports</button>
     </div>
 
-    <div class="vuln-quickbar">
-      <span style="font-size:12px;font-weight:700;color:#7dd3fc;white-space:nowrap;">CVE / CWE Report Search:</span>
-      <input id="vulnSearchInput" type="text" placeholder="Search findings, CVE/CWE ID, tool, description, impact, or mitigation..." oninput="onVulnSearchInput()" />
-      <button type="button" class="btn-secondary" style="padding:6px 10px;font-size:11.5px;" onclick="openUnifiedFindingsTab()">Open Full Report View</button>
-      <button type="button" class="btn-secondary" style="padding:6px 10px;font-size:11.5px;" onclick="clearVulnSearch()">Clear</button>
-    </div>
-
     <div id="webTabs" class="tabs">
       <button class="tab-btn active" onclick="switchTab('overview', this)">Overview &amp; Word (.docx)</button>
       <button class="tab-btn" onclick="switchTab('all_findings', this)">CVE/CWE Findings Report</button>
@@ -528,7 +511,6 @@ let zapFilter = "ALL";
 let apiReqFilter = "ALL";
 let apiVulnFilter = "ALL";
 let vulnSevFilter = "ALL";
-let vulnSearchQuery = "";
 let selectedApiReqIdx = 0;
 let quickSendResult = null;
 
@@ -1002,34 +984,6 @@ async function rebuildDocx() {
   await selectScan(currentScanId);
   btn.disabled = false;
   btn.textContent = "Regenerate Word (.docx) Reports";
-}
-
-function openUnifiedFindingsTab() {
-  toggleHelpGuide(false);
-  currentTab = "all_findings";
-  document.querySelectorAll(".tab-btn").forEach(b => {
-    const fn = b.getAttribute("onclick") || "";
-    b.classList.toggle("active", fn.includes("'all_findings'"));
-  });
-  renderTab();
-}
-
-function onVulnSearchInput() {
-  const el = document.getElementById("vulnSearchInput");
-  vulnSearchQuery = (el ? el.value : "").trim();
-  if (currentTab !== "all_findings") {
-    openUnifiedFindingsTab();
-  } else {
-    renderTab();
-  }
-}
-
-function clearVulnSearch() {
-  vulnSearchQuery = "";
-  vulnSevFilter = "ALL";
-  const el = document.getElementById("vulnSearchInput");
-  if (el) el.value = "";
-  if (currentTab === "all_findings") renderTab();
 }
 
 function switchTab(tab, el) {
@@ -1656,16 +1610,9 @@ function renderTab() {
       const sv = (f.severity || "INFO").toUpperCase();
       counts[sv] = (counts[sv] || 0) + 1;
     });
-    const q = vulnSearchQuery.toLowerCase();
     const filtered = all.filter(f => {
       const sv = (f.severity || "INFO").toUpperCase();
-      if (vulnSevFilter !== "ALL" && sv !== vulnSevFilter) return false;
-      if (!q) return true;
-      const hay = [
-        f.title, f.tool, f.mode, f.severity, f.location, f.cwe_id, f.cwe_name,
-        ...(f.cve_ids || []), f.description, f.impact, f.mitigation
-      ].join(" ").toLowerCase();
-      return hay.includes(q);
+      return vulnSevFilter === "ALL" || sv === vulnSevFilter;
     });
     const pills = ["ALL", "CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"].map(s => {
       const cnt = s === "ALL" ? all.length : (counts[s] || 0);
@@ -1696,7 +1643,7 @@ function renderTab() {
           ${refs ? `<div class="finding-refs"><span class="muted">References:</span>${refs}</div>` : ""}
         </div>
       `;
-    }).join("") || `<div class="help-tip">No matching findings for your current search/filter. Try clearing the search box or switching severity filters.</div>`;
+    }).join("") || `<div class="help-tip">No matching findings for the selected severity filter.</div>`;
     container.innerHTML = `
       <div class="kpis">
         <div class="kpi"><div class="num">${all.length}</div><div class="lbl">Total Enriched Findings</div></div>
