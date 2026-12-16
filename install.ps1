@@ -136,7 +136,7 @@ if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
 }
 if (Get-Command pip -ErrorAction SilentlyContinue) {
     Write-Host "Installing/updating Web, Mobile & Thick-Client security packages..." -ForegroundColor Yellow
-    pip install --upgrade offat wapiti3 arjun schemathesis python-docx fastapi uvicorn python-multipart mobsfscan apkleaks androguard ostorlab pefile lief signify yara-python
+    pip install --upgrade offat wapiti3 arjun schemathesis python-docx fastapi uvicorn python-multipart httpx requests psutil mobsfscan apkleaks androguard ostorlab pefile lief signify yara-python
     $pyScripts = & python -c "import sysconfig; print(sysconfig.get_path('scripts', 'nt_user'))" 2>$null
     if ($pyScripts) { Add-UserPath $pyScripts.Trim() }
 } else {
